@@ -71,7 +71,7 @@ pub async fn check_for_update<R: Runtime>(
             current_version: update.current_version.clone(),
             notes: update.body.clone(),
         };
-        *state.0.lock().unwrap() = Some(update);
+        *state.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(update);
         metadata
     }))
 }
@@ -84,7 +84,7 @@ pub async fn download_and_install_update<R: Runtime>(
     app: AppHandle<R>,
     state: State<'_, UpdatesState>,
 ) -> Result<(), String> {
-    let pending = state.0.lock().unwrap().clone();
+    let pending = state.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let Some(update) = pending else {
         return Err("No update is pending — check for updates first.".into());
     };

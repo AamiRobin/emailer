@@ -123,6 +123,27 @@ describe("sanitizeEmailHtml", () => {
     expect(clean).not.toContain("Secret subject")
   })
 
+  it("blocks non-raster data URIs, protocol-relative remote images, and strips dimensions", () => {
+    const clean = sanitizeEmailHtml(
+      '<img src="data:image/svg+xml,<svg onload=alert(1)>" width="600" height="90">' +
+        '<img src="//tracker.example/pixel.png" width="600" height="90">' +
+        '<img src="ht&#x09;tps://tracker.example/tab.png" width="600" height="90">' +
+        '<img src="\\/tracker.example/mixed1.png" width="600" height="90">' +
+        '<img src="/\\tracker.example/mixed2.png" width="600" height="90">' +
+        '<img src="da&#x09;ta:image/svg+xml,evil">'
+    )
+    expect(clean).not.toContain("image/svg+xml")
+    expect(clean).not.toContain(' src="//tracker.example')
+    expect(clean).not.toContain(' src="\\/tracker.example')
+    expect(clean).not.toContain(' src="/\\tracker.example')
+    expect(clean).toContain('data-original-src="//tracker.example/pixel.png"')
+    expect(clean).toContain('data-original-src="https://tracker.example/tab.png"')
+    expect(clean).toContain('data-original-src="\\/tracker.example/mixed1.png"')
+    expect(clean).toContain('data-original-src="/\\tracker.example/mixed2.png"')
+    expect(clean).not.toContain('width="600"')
+    expect(clean).not.toContain('height="90"')
+  })
+
   it("returns empty output for empty input and is idempotent", () => {
     expect(sanitizeEmailHtml("")).toBe("")
     const once = sanitizeEmailHtml(HOSTILE_FIXTURE)

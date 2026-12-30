@@ -58,3 +58,31 @@ export async function removeSender(
     [accountId, normalizeSenderEmail(senderEmail)]
   )
 }
+
+export interface AllowedSenderRow {
+  accountId: string
+  accountEmail: string
+  senderEmail: string
+}
+
+/** Every allowed sender across accounts, newest account first, joined to
+ * the account address so Settings can show which mailbox trusts them. */
+export async function listAllowedSenders(
+  executor: SqlExecutor
+): Promise<AllowedSenderRow[]> {
+  const rows = await executor.select<{
+    account_id: string
+    account_email: string
+    sender_email: string
+  }>(
+    `SELECT ia.account_id, a.email AS account_email, ia.sender_email
+       FROM image_allowlist ia
+       JOIN accounts a ON a.id = ia.account_id
+      ORDER BY a.email COLLATE NOCASE ASC, ia.sender_email COLLATE NOCASE ASC`
+  )
+  return rows.map((row) => ({
+    accountId: row.account_id,
+    accountEmail: row.account_email,
+    senderEmail: row.sender_email,
+  }))
+}

@@ -14,6 +14,8 @@ import { within } from "@testing-library/dom"
 const accountsHolder = vi.hoisted(() => ({
   updateHistoryWindow: vi.fn(),
   setAccountReminderLeadMinutes: vi.fn(),
+  setAccountSyncIntervalMinutes: vi.fn(),
+  setAccountInstantUpdates: vi.fn(),
 }))
 
 vi.mock("@/services/db/accounts", async (importOriginal) => {
@@ -25,6 +27,9 @@ vi.mock("@/services/db/accounts", async (importOriginal) => {
     updateHistoryWindow: accountsHolder.updateHistoryWindow,
     setAccountReminderLeadMinutes:
       accountsHolder.setAccountReminderLeadMinutes,
+    setAccountSyncIntervalMinutes:
+      accountsHolder.setAccountSyncIntervalMinutes,
+    setAccountInstantUpdates: accountsHolder.setAccountInstantUpdates,
   }
 })
 
@@ -46,7 +51,7 @@ vi.mock("@/services/db/executor", () => ({
 }))
 
 import { AccountsSection } from "../accounts-section"
-import { useAccountStore } from "@/stores/account-store"
+import { useAccountStore, type AccountInfo } from "@/stores/account-store"
 
 const ACCOUNT = {
   id: "acc-1",
@@ -58,9 +63,11 @@ const ACCOUNT = {
   lastSyncAt: 1_700_000_000,
   historyWindow: null,
   reminderLeadMinutes: null as number | null,
+  syncIntervalMinutes: 1,
+  instantUpdates: true,
 }
 
-function seedStore(overrides: Partial<typeof ACCOUNT> = {}): void {
+function seedStore(overrides: Partial<AccountInfo> = {}): void {
   useAccountStore.setState({
     accounts: [{ ...ACCOUNT, ...overrides }],
     activeAccountId: ACCOUNT.id,
@@ -72,6 +79,8 @@ function seedStore(overrides: Partial<typeof ACCOUNT> = {}): void {
 beforeEach(() => {
   accountsHolder.updateHistoryWindow.mockReset()
   accountsHolder.setAccountReminderLeadMinutes.mockReset()
+  accountsHolder.setAccountSyncIntervalMinutes.mockReset()
+  accountsHolder.setAccountInstantUpdates.mockReset()
 })
 
 afterEach(() => {
@@ -125,6 +134,72 @@ describe("AccountsSection reminder lead (task 8.5)", () => {
         null
       )
     })
+  })
+
+  it("persists the picked sync cadence including manual-only", async () => {
+    seedStore({ syncIntervalMinutes: 5 })
+    accountsHolder.setAccountSyncIntervalMinutes.mockResolvedValue(undefined)
+
+    render(<AccountsSection />)
+    const trigger = screen.getByTestId(`sync-interval-${ACCOUNT.id}`)
+    expect(trigger.textContent).toContain("Every 5 minutes")
+    fireEvent.click(trigger)
+    const listbox = (await screen.findAllByRole("listbox")).at(-1)
+    if (!listbox) throw new Error("select listbox did not open")
+    chooseOption(
+      within(listbox).getByRole("option", { name: "Manual only" })
+    )
+
+    await waitFor(() => {
+      expect(
+        accountsHolder.setAccountSyncIntervalMinutes
+      ).toHaveBeenCalledWith(expect.anything(), ACCOUNT.id, 0)
+    })
+  })
+
+  it("shows instant updates only for IMAP and persists the toggle", async () => {
+    seedStore({ type: "gmail" })
+    render(<AccountsSection />)
+    expect(
+      screen.queryByRole("switch", {
+        name: "Instant updates for user@example.com",
+      })
+    ).toBeNull()
+    cleanup()
+
+    seedStore({ type: "imap", instantUpdates: true })
+    accountsHolder.setAccountInstantUpdates.mockResolvedValue(undefined)
+    render(<AccountsSection />)
+    const toggle = screen.getByRole("switch", {
+      name: "Instant updates for user@example.com",
+    })
+    expect(toggle.getAttribute("aria-checked")).toBe("true")
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(accountsHolder.setAccountInstantUpdates).toHaveBeenCalledWith(
+        expect.anything(),
+        ACCOUNT.id,
+        false
+      )
+    })
+  })
+
+  it("offers Auto-reply for Gmail and Microsoft accounts only", () => {
+    seedStore({ type: "gmail" })
+    render(<AccountsSection />)
+    expect(screen.getByTestId(`auto-reply-${ACCOUNT.id}`)).toBeTruthy()
+    cleanup()
+
+    seedStore({ type: "microsoft", email: "me@outlook.com" })
+    render(<AccountsSection />)
+    expect(screen.getByTestId(`auto-reply-${ACCOUNT.id}`)).toBeTruthy()
+    cleanup()
+
+    seedStore({ type: "imap", email: "me@example.com" })
+    render(<AccountsSection />)
+    expect(screen.queryByTestId(`auto-reply-${ACCOUNT.id}`)).toBeNull()
+    // Automatic Cc/Bcc is available for every provider (IMAP included).
+    expect(screen.getByTestId(`auto-copies-${ACCOUNT.id}`)).toBeTruthy()
   })
 
   it("shows the stored lead and does not write when unchanged", async () => {

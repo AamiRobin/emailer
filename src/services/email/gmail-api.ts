@@ -146,6 +146,24 @@ export interface GmailSendAsPage {
   nextPageToken?: string
 }
 
+/**
+ * GET/PUT .../settings/vacation (Gmail vacation responder). Times are
+ * epoch milliseconds encoded as decimal strings; empty fields are omitted
+ * by the API.
+ */
+export interface GmailVacationSettings {
+  enableAutoReply?: boolean
+  responseSubject?: string
+  responseBodyPlainText?: string
+  responseBodyHtml?: string
+  restrictToContacts?: boolean
+  restrictToDomain?: boolean
+  /** ms since epoch, decimal string */
+  startTime?: string
+  /** ms since epoch, decimal string */
+  endTime?: string
+}
+
 /** GET .../messages/{id}/attachments/{attachmentId} response. */
 export interface GmailAttachment {
   /** The attachment's gmail id (matches the requesting attachmentId). */
@@ -209,6 +227,12 @@ export interface GmailClient {
   untrashMessage(id: string): Promise<GmailMessage>
   deleteMessage(id: string): Promise<void>
   getProfile(): Promise<GmailProfile>
+  /** Read the vacation responder (GET settings/vacation). */
+  getVacation(): Promise<GmailVacationSettings>
+  /** Replace the vacation responder (PUT settings/vacation). */
+  updateVacation(
+    settings: GmailVacationSettings
+  ): Promise<GmailVacationSettings>
   /** List the account's send-as addresses (GET settings/sendAs, task 16.1).
    * The response includes the primary entry (isPrimary) — callers filter.
    * Follows nextPageToken until exhausted (a no-op on the documented
@@ -429,6 +453,16 @@ export function createGmailClient(deps: GmailClientDeps): GmailClient {
 
     getProfile() {
       return request<GmailProfile>("GET", "profile")
+    },
+
+    getVacation() {
+      return request<GmailVacationSettings>("GET", "settings/vacation")
+    },
+
+    updateVacation(settings: GmailVacationSettings) {
+      return request<GmailVacationSettings>("PUT", "settings/vacation", {
+        json: settings,
+      })
     },
 
     async listSendAs() {

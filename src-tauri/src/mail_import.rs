@@ -63,6 +63,11 @@ pub struct ParsedEml {
     pub list_unsubscribe: Option<String>,
     /// `List-Unsubscribe-Post` value, verbatim; None when absent.
     pub list_unsubscribe_post: Option<String>,
+    /// `Disposition-Notification-To` value, verbatim (RFC 8098 read
+    /// receipt request); None when absent.
+    pub disposition_notification_to: Option<String>,
+    /// "high" | "low" parsed from Importance / X-Priority; None when normal.
+    pub importance: Option<String>,
     pub subject: Option<String>,
     pub from: Vec<ImapAddress>,
     pub to: Vec<ImapAddress>,
@@ -135,6 +140,8 @@ fn parse_eml_bytes(raw: &[u8], internal_date: Option<i64>) -> Result<ParsedEml, 
         references: message.references,
         list_unsubscribe: message.list_unsubscribe,
         list_unsubscribe_post: message.list_unsubscribe_post,
+        disposition_notification_to: message.disposition_notification_to,
+        importance: message.importance,
         subject: message.subject,
         from: message.from,
         to: message.to,
@@ -215,16 +222,18 @@ const MAX_IMPORT_FILE_BYTES: u64 = 1024 * 1024 * 1024;
 /// extension the picker advertises and a sane size before touching disk.
 /// (A compromised webview must not turn these commands into arbitrary
 /// file reads of, say, `~/.ssh/id_rsa`.)
-fn validate_import_path(path: &str, expected_ext: &str) -> Result<std::path::PathBuf, String> {
-    let path = std::path::PathBuf::from(path);
-    let is_expected = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
-    if !is_expected {
-        return Err(format!("not a .{expected_ext} file: {}", path.display()));
+fn read_import_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
+    let sym_meta = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("could not stat {}: {error}", path.display()))?;
+    if !sym_meta.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
     }
-    let metadata = std::fs::metadata(&path)
+    let file = std::fs::File::open(path)
+        .map_err(|error| format!("could not open {}: {error}", path.display()))?;
+    let metadata = file
+        .metadata()
         .map_err(|error| format!("could not stat {}: {error}", path.display()))?;
     if !metadata.is_file() {
         return Err(format!("not a regular file: {}", path.display()));
@@ -235,7 +244,38 @@ fn validate_import_path(path: &str, expected_ext: &str) -> Result<std::path::Pat
             metadata.len()
         ));
     }
-    Ok(path)
+    let mut raw = Vec::new();
+    file.take(MAX_IMPORT_FILE_BYTES + 1)
+        .read_to_end(&mut raw)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    if raw.len() as u64 > MAX_IMPORT_FILE_BYTES {
+        return Err(format!(
+            "file exceeds the import limit of {MAX_IMPORT_FILE_BYTES} bytes"
+        ));
+    }
+    Ok(raw)
+}
+
+fn validate_import_path(path: &std::path::Path, expected_ext: &str) -> Result<std::path::PathBuf, String> {
+    let is_expected = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
+    if !is_expected {
+        return Err(format!("not a .{expected_ext} file: {}", path.display()));
+    }
+    let metadata = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("could not stat {}: {error}", path.display()))?;
+    if !metadata.is_file() {
+        return Err(format!("not a regular file: {}", path.display()));
+    }
+    if metadata.len() > MAX_IMPORT_FILE_BYTES {
+        return Err(format!(
+            "file is {} bytes; the import limit is {MAX_IMPORT_FILE_BYTES} bytes",
+            metadata.len()
+        ));
+    }
+    Ok(path.to_path_buf())
 }
 
 /// The fs-scope gate: only paths the app's fs runtime scope knows about
@@ -245,10 +285,17 @@ fn validate_import_path(path: &str, expected_ext: &str) -> Result<std::path::Pat
 fn ensure_fs_allowed<R: tauri::Runtime>(
     app: &tauri::AppHandle<R>,
     path: &std::path::Path,
-) -> Result<(), String> {
+) -> Result<std::path::PathBuf, String> {
     use tauri_plugin_fs::FsExt;
-    if app.fs_scope().is_allowed(path) {
-        Ok(())
+    let sym_meta = std::fs::symlink_metadata(path)
+        .map_err(|error| format!("could not stat {}: {error}", path.display()))?;
+    if sym_meta.file_type().is_symlink() {
+        return Err("symlinks are not permitted for mail import".to_string());
+    }
+    let canon = std::fs::canonicalize(path)
+        .map_err(|error| format!("path unavailable: {error}"))?;
+    if app.fs_scope().is_allowed(&canon) {
+        Ok(canon)
     } else {
         Err(format!(
             "path is outside the app's file access scope: {}",
@@ -266,13 +313,16 @@ pub async fn parse_eml_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<ParsedEml, String> {
-    // Blocking read + parse run on the async runtime's worker pool (async
-    // command) — the main thread and the UI stay free.
-    let raw_path = std::path::PathBuf::from(&path);
-    ensure_fs_allowed(&app, &raw_path)?;
-    let path = validate_import_path(&raw_path.to_string_lossy(), "eml")?;
-    let raw = std::fs::read(&path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    parse_eml_bytes(&raw, None)
+    // Blocking read + parse run on spawn_blocking so large imports never
+    // tie up async IO workers or the UI thread.
+    let canon = ensure_fs_allowed(&app, std::path::Path::new(&path))?;
+    tokio::task::spawn_blocking(move || {
+        let path = validate_import_path(&canon, "eml")?;
+        let raw = read_import_file(&path)?;
+        parse_eml_bytes(&raw, None)
+    })
+    .await
+    .map_err(|error| format!("import task failed: {error}"))?
 }
 
 /// Parse one mbox file into per-entry outcomes. Only an unreadable FILE is
@@ -283,11 +333,14 @@ pub async fn parse_mbox_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     path: String,
 ) -> Result<Vec<MboxEntryResult>, String> {
-    let raw_path = std::path::PathBuf::from(&path);
-    ensure_fs_allowed(&app, &raw_path)?;
-    let path = validate_import_path(&raw_path.to_string_lossy(), "mbox")?;
-    let raw = std::fs::read(&path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
-    Ok(parse_mbox_bytes(&raw))
+    let canon = ensure_fs_allowed(&app, std::path::Path::new(&path))?;
+    tokio::task::spawn_blocking(move || {
+        let path = validate_import_path(&canon, "mbox")?;
+        let raw = read_import_file(&path)?;
+        Ok(parse_mbox_bytes(&raw))
+    })
+    .await
+    .map_err(|error| format!("import task failed: {error}"))?
 }
 
 // ---------------------------------------------------------------------------
@@ -433,29 +486,26 @@ Body two\n\
 
     #[test]
     fn import_path_guard_rejects_wrong_extension_and_missing_files() {
+        use std::path::Path;
         // Wrong/absent extension: rejected before any disk access, so
         // arbitrary paths like /etc/passwd never reach std::fs::read.
-        assert!(validate_import_path("/etc/passwd", "eml").is_err());
-        assert!(validate_import_path("/home/u/.ssh/id_rsa", "mbox").is_err());
-        assert!(validate_import_path("no-extension", "eml").is_err());
+        assert!(validate_import_path(Path::new("/etc/passwd"), "eml").is_err());
+        assert!(validate_import_path(Path::new("/home/u/.ssh/id_rsa"), "mbox").is_err());
+        assert!(validate_import_path(Path::new("no-extension"), "eml").is_err());
         // Correct extension but no such file: the stat step errors.
         let missing = std::env::temp_dir().join("emailer-import-guard-missing.mbox");
         let _ = std::fs::remove_file(&missing);
-        assert!(validate_import_path(
-            missing.to_str().unwrap(),
-            "mbox"
-        )
-        .is_err());
+        assert!(validate_import_path(&missing, "mbox").is_err());
     }
 
     #[test]
     fn import_path_guard_accepts_matching_extension_case_insensitively() {
         let file = std::env::temp_dir().join("emailer-import-guard.EML");
         std::fs::write(&file, b"From: a@example.com\n\nbody\n").expect("write temp file");
-        assert!(validate_import_path(file.to_str().unwrap(), "eml").is_ok());
+        assert!(validate_import_path(&file, "eml").is_ok());
         // The eml command's extension gate accepts .mbox paths only for
         // the mbox command.
-        assert!(validate_import_path(file.to_str().unwrap(), "mbox").is_err());
+        assert!(validate_import_path(&file, "mbox").is_err());
         let _ = std::fs::remove_file(&file);
     }
 
@@ -494,5 +544,26 @@ Body two\n\
         assert_eq!(parsed.message_id.as_deref(), Some("<report-1@example.com>"));
 
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_helpers_reject_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "emailer-mail-import-symlink-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let target = dir.join("real.eml");
+        std::fs::write(&target, b"From: a@b.c\r\n\r\nhi\r\n").expect("write target");
+        let link = dir.join("link.eml");
+        std::os::unix::fs::symlink(&target, &link).expect("create symlink");
+
+        assert!(validate_import_path(&link, "eml").is_err());
+        assert!(read_import_file(&link).is_err());
+        assert!(validate_import_path(&target, "eml").is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

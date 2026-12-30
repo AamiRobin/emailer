@@ -14,9 +14,21 @@
  *   and no escape character.
  * - A token shaped `key:value` (first colon splits; the key is matched
  *   case-insensitively) is an operator:
- *   - `from:` / `to:` / `subject:` / `label:` — value operators; the token's
- *     remaining text (quotes stripped) is the value. Repeated occurrences
- *     accumulate and are AND-ed.
+ *   - `from:` / `to:` / `subject:` / `label:` / `filename:` — value
+ *     operators; the token's remaining text (quotes stripped) is the value.
+ *     Repeated occurrences accumulate and are AND-ed. `filename:` matches
+ *     attachment filenames (folded like the other value operators).
+ *   - `in:` — folder/scope restriction: `inbox`, `sent`, `drafts`,
+ *     `archive`, `spam`, `trash`, `starred`, `anywhere`, or a label/folder
+ *     name (same exact / trailing-segment rule as `label:`). Repeated
+ *     positive `in:` values are OR-ed (a union of scopes); `-in:` excludes
+ *     the scope. `anywhere` lifts the default trash/spam exclusion.
+ *   - `newer_than:<N>d|m|y` / `older_than:<N>d|m|y` — relative age bounds
+ *     resolved against the current clock at query time (`d` = 24h,
+ *     `m` = 30d, `y` = 365d). A value that does not parse stays as free
+ *     text.
+ *   - `rfc822msgid:<id>` — exact Message-ID match, with or without the
+ *     enclosing angle brackets.
  *   - `has:attachment` — flag, value recognized case-insensitively.
  *   - `is:unread` / `is:starred` — flags, values recognized
  *     case-insensitively. No other `is:`/`has:` values exist.
@@ -47,6 +59,15 @@ export interface NegatedFlags {
   isStarred: boolean
 }
 
+export type RelativeAgeUnit = "d" | "m" | "y"
+
+/** A relative age bound (`newer_than:7d` → { count: 7, unit: "d" }). The
+ * parser stays clock-free; the query builder resolves the boundary. */
+export interface RelativeAge {
+  count: number
+  unit: RelativeAgeUnit
+}
+
 export interface ParsedQuery {
   /** `from:<value>` values; each matches from_address OR from_name. */
   from: string[]
@@ -56,6 +77,17 @@ export interface ParsedQuery {
   subject: string[]
   /** `label:<name>` values; each names a label of the account. */
   labels: string[]
+  /** `filename:<value>` values; each matches some attachment filename. */
+  filename: string[]
+  /** Positive `in:` scope tokens (lowercased; known scopes or label names).
+   * Multiple positive scopes are OR-ed. */
+  inScopes: string[]
+  /** `newer_than:<N><unit>` relative age bounds (resolved at query time). */
+  newerThan: RelativeAge[]
+  /** `older_than:<N><unit>` relative age bounds (resolved at query time). */
+  olderThan: RelativeAge[]
+  /** `rfc822msgid:` values (angle brackets stripped). */
+  messageIds: string[]
   /** `has:attachment` present. */
   hasAttachment: boolean
   /** `is:unread` present. */
@@ -88,6 +120,15 @@ export interface ParsedQuery {
   negatedSubject: string[]
   /** `-label:<name>` values — a match on ANY of these excludes. */
   negatedLabels: string[]
+  /** `-filename:<value>` values — a match on ANY of these excludes. */
+  negatedFilename: string[]
+  /** `-in:<scope>` values — a thread in ANY excluded scope is dropped. */
+  negatedInScopes: string[]
+  /** `-newer_than:` / `-older_than:` relative bounds — any match excludes. */
+  negatedNewerThan: RelativeAge[]
+  negatedOlderThan: RelativeAge[]
+  /** `-rfc822msgid:` values — an exact match excludes. */
+  negatedMessageIds: string[]
   /** `-term` / `-"phrase"` terms — a match on ANY of these excludes. */
   negatedFreeText: string[]
   /** Negated flag operators — any match excludes. */
@@ -102,6 +143,11 @@ export function isEmptyQuery(parsed: ParsedQuery): boolean {
     !parsed.to.length &&
     !parsed.subject.length &&
     !parsed.labels.length &&
+    !parsed.filename.length &&
+    !parsed.inScopes.length &&
+    !parsed.newerThan.length &&
+    !parsed.olderThan.length &&
+    !parsed.messageIds.length &&
     !parsed.hasAttachment &&
     !parsed.isUnread &&
     !parsed.isStarred &&
@@ -118,6 +164,11 @@ export function isEmptyQuery(parsed: ParsedQuery): boolean {
     !parsed.negatedTo.length &&
     !parsed.negatedSubject.length &&
     !parsed.negatedLabels.length &&
+    !parsed.negatedFilename.length &&
+    !parsed.negatedInScopes.length &&
+    !parsed.negatedNewerThan.length &&
+    !parsed.negatedOlderThan.length &&
+    !parsed.negatedMessageIds.length &&
     !parsed.negatedFreeText.length &&
     !parsed.negatedFlags.hasAttachment &&
     !parsed.negatedFlags.isUnread &&
@@ -139,6 +190,11 @@ export function usesOperators(parsed: ParsedQuery): boolean {
     parsed.to.length > 0 ||
     parsed.subject.length > 0 ||
     parsed.labels.length > 0 ||
+    parsed.filename.length > 0 ||
+    parsed.inScopes.length > 0 ||
+    parsed.newerThan.length > 0 ||
+    parsed.olderThan.length > 0 ||
+    parsed.messageIds.length > 0 ||
     parsed.hasAttachment ||
     parsed.isUnread ||
     parsed.isStarred ||
@@ -150,6 +206,11 @@ export function usesOperators(parsed: ParsedQuery): boolean {
     parsed.negatedTo.length > 0 ||
     parsed.negatedSubject.length > 0 ||
     parsed.negatedLabels.length > 0 ||
+    parsed.negatedFilename.length > 0 ||
+    parsed.negatedInScopes.length > 0 ||
+    parsed.negatedNewerThan.length > 0 ||
+    parsed.negatedOlderThan.length > 0 ||
+    parsed.negatedMessageIds.length > 0 ||
     parsed.negatedLarger.length > 0 ||
     parsed.negatedSmaller.length > 0 ||
     parsed.negatedBefore.length > 0 ||
@@ -167,6 +228,11 @@ export function parseSearchQuery(input: string): ParsedQuery {
     to: [],
     subject: [],
     labels: [],
+    filename: [],
+    inScopes: [],
+    newerThan: [],
+    olderThan: [],
+    messageIds: [],
     hasAttachment: false,
     isUnread: false,
     isStarred: false,
@@ -183,6 +249,11 @@ export function parseSearchQuery(input: string): ParsedQuery {
     negatedTo: [],
     negatedSubject: [],
     negatedLabels: [],
+    negatedFilename: [],
+    negatedInScopes: [],
+    negatedNewerThan: [],
+    negatedOlderThan: [],
+    negatedMessageIds: [],
     negatedFreeText: [],
     negatedFlags: { hasAttachment: false, isUnread: false, isStarred: false },
   }
@@ -216,6 +287,30 @@ export function parseSearchQuery(input: string): ParsedQuery {
         case "label":
           parsed.negatedLabels.push(value)
           break
+        case "filename":
+          parsed.negatedFilename.push(value)
+          break
+        case "in":
+          parsed.negatedInScopes.push(value.toLowerCase())
+          break
+        case "newer_than": {
+          const age = parseRelativeAge(value)
+          if (age === null) parsed.negatedFreeText.push(body)
+          else parsed.negatedNewerThan.push(age)
+          break
+        }
+        case "older_than": {
+          const age = parseRelativeAge(value)
+          if (age === null) parsed.negatedFreeText.push(body)
+          else parsed.negatedOlderThan.push(age)
+          break
+        }
+        case "rfc822msgid": {
+          const id = normalizeMessageId(value)
+          if (id === null) parsed.negatedFreeText.push(body)
+          else parsed.negatedMessageIds.push(id)
+          break
+        }
         case "has":
           if (value.toLowerCase() === "attachment") {
             parsed.negatedFlags.hasAttachment = true
@@ -270,6 +365,30 @@ export function parseSearchQuery(input: string): ParsedQuery {
       case "label":
         parsed.labels.push(value)
         break
+      case "filename":
+        parsed.filename.push(value)
+        break
+      case "in":
+        parsed.inScopes.push(value.toLowerCase())
+        break
+      case "newer_than": {
+        const age = parseRelativeAge(value)
+        if (age === null) parsed.freeText.push(body)
+        else parsed.newerThan.push(age)
+        break
+      }
+      case "older_than": {
+        const age = parseRelativeAge(value)
+        if (age === null) parsed.freeText.push(body)
+        else parsed.olderThan.push(age)
+        break
+      }
+      case "rfc822msgid": {
+        const id = normalizeMessageId(value)
+        if (id === null) parsed.freeText.push(body)
+        else parsed.messageIds.push(id)
+        break
+      }
       case "has":
         if (value.toLowerCase() === "attachment") parsed.hasAttachment = true
         else parsed.freeText.push(body)
@@ -326,6 +445,23 @@ function parseByteSize(value: string): number | null {
     return Math.round(count * 1024 * 1024)
   }
   return Math.round(count)
+}
+
+/** `7d` / `2m` / `1y` → { count, unit }; null for anything else (the token
+ * then degrades to free text like other unparseable operator values). */
+function parseRelativeAge(value: string): RelativeAge | null {
+  const match = /^([1-9]\d*)([dmy])$/i.exec(value)
+  if (!match) return null
+  return {
+    count: Number(match[1]),
+    unit: match[2]!.toLowerCase() as RelativeAgeUnit,
+  }
+}
+
+/** Message-ID with optional surrounding angle brackets; null when empty. */
+function normalizeMessageId(value: string): string | null {
+  const trimmed = value.trim().replace(/^<+/, "").replace(/>+$/, "")
+  return trimmed.length > 0 ? trimmed : null
 }
 
 /** `2026-01-31` / `2026/1/31` → unix seconds at UTC midnight; null when the

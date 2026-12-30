@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import { getCurrentWindow } from "@tauri-apps/api/window"
 
@@ -31,8 +31,7 @@ import {
  * through buildPrintPayload — the SAME sanitizer + image-allowlist
  * pipeline the reading pane displays with, so blocked remote images are
  * placeholders here too and no message script can exist in this window's
- * document (the body markup injected below is sanitizer output; the only
- * scripts in the bundle are the app's own).
+ * document (the email markup renders inside a sandboxed iframe srcDoc).
  *
  * Print flow (D7): the window is created hidden; once the payload has
  * rendered, the surface shows the window, stamps the document title (the
@@ -121,37 +120,66 @@ export function PrintApp() {
     }
   }, [context])
 
+  const frameRef = useRef<HTMLIFrameElement>(null)
+  const fallbackTimerRef = useRef<number | null>(null)
+  const printedRef = useRef(false)
+
   useEffect(() => {
     const onAfterPrint = (): void => closeAfterPrintRef.current()
     window.addEventListener("afterprint", onAfterPrint)
-    return () => window.removeEventListener("afterprint", onAfterPrint)
+    return () => {
+      window.removeEventListener("afterprint", onAfterPrint)
+      if (fallbackTimerRef.current !== null) {
+        window.clearTimeout(fallbackTimerRef.current)
+      }
+    }
   }, [])
 
-  // The document is ready: show the hidden window and open the system
-  // print dialog. once-per-lifecycle guard above; the fallback timer
-  // covers engines where afterprint never fires.
-  useEffect(() => {
-    if (payload === null || printDialogInvoked) return
+  const srcDoc = useMemo(
+    () =>
+      payload === null
+        ? ""
+        : `<!doctype html><html><head><meta charset="utf-8"><style>${PRINT_DOCUMENT_STYLES}</style></head><body><div class="print-document">${renderPrintBody(payload.subject, payload.messages)}</div></body></html>`,
+    [payload]
+  )
+
+  // Print once the sandboxed iframe finishes loading so the OS dialog
+  // prints the isolated email document (never the privileged outer shell).
+  const handleFrameLoad = (): void => {
+    if (payload === null || printedRef.current || printDialogInvoked) return
+    printedRef.current = true
     printDialogInvoked = true
-    const fallback = window.setTimeout(
+    fallbackTimerRef.current = window.setTimeout(
       () => closeAfterPrintRef.current(),
       60_000
     )
     void (async () => {
       try {
         await getCurrentWindow().show()
-        window.print()
+        const frameWindow = frameRef.current?.contentWindow
+        if (frameWindow) {
+          frameWindow.addEventListener(
+            "afterprint",
+            () => closeAfterPrintRef.current(),
+            { once: true }
+          )
+          frameWindow.print()
+        } else {
+          console.warn("[print-window] print iframe window unavailable")
+          if (fallbackTimerRef.current !== null) {
+            window.clearTimeout(fallbackTimerRef.current)
+            fallbackTimerRef.current = null
+          }
+        }
       } catch (error) {
         console.warn("[print-window] failed to open the print dialog", error)
-        window.clearTimeout(fallback)
-        // Keep the printable view up (design risk note): the document
-        // renders on screen and only the close guard applies.
+        if (fallbackTimerRef.current !== null) {
+          window.clearTimeout(fallbackTimerRef.current)
+          fallbackTimerRef.current = null
+        }
       }
     })()
-    return () => {
-      window.clearTimeout(fallback)
-    }
-  }, [payload])
+  }
 
   // The print job name = the subject (what the OS dialog and spooler show).
   useEffect(() => {
@@ -171,7 +199,10 @@ export function PrintApp() {
 
   if (bootError !== null) {
     return (
-      <div className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+      <div
+        role="alert"
+        className="ui-selectable flex h-screen items-center justify-center bg-background p-4 text-center text-sm text-destructive"
+      >
         {bootError}
       </div>
     )
@@ -181,24 +212,24 @@ export function PrintApp() {
     // Hidden behind the invisible window in practice (D7: shown only when
     // ready) — this is the boot frame.
     return (
-      <div className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground"
+      >
         Loading…
       </div>
     )
   }
 
   return (
-    <div data-testid="print-document">
-      {/* The document's own print CSS (page margins, typography, page
-          breaks) — the same sheet the iframe fallback embeds. The body
-          markup below is sanitizer output (see module comment); the style
-          sheet is app-authored. */}
-      <style>{PRINT_DOCUMENT_STYLES}</style>
-      <div
-        className="print-document"
-        dangerouslySetInnerHTML={{
-          __html: renderPrintBody(payload.subject, payload.messages),
-        }}
+    <div data-testid="print-document" className="h-screen w-screen">
+      <iframe
+        ref={frameRef}
+        title={payload.subject || "Print preview"}
+        sandbox="allow-same-origin allow-modals"
+        srcDoc={srcDoc}
+        onLoad={handleFrameLoad}
+        className="h-full w-full border-0 bg-background"
       />
     </div>
   )

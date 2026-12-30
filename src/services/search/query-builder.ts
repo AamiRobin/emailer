@@ -4,7 +4,7 @@ import {
   foldText,
   toFtsMatch,
 } from "./fts"
-import type { ParsedQuery } from "./parser"
+import type { ParsedQuery, RelativeAge } from "./parser"
 import type { ThreadSortOption } from "../db/thread-sort"
 import { DEFAULT_THREAD_SORT, threadSortOrderClause } from "../db/thread-sort"
 
@@ -105,6 +105,9 @@ export interface SearchThreadsOptions {
   limit?: number
   /** Trailing sort after the pinned-first lead. Default: date_desc. */
   sort?: ThreadSortOption
+  /** Clock override (unix seconds) for relative date operators
+   * (`newer_than:` / `older_than:`). Defaults to the current time. */
+  now?: number
   /**
    * Swap the select list for `COUNT(*)` and drop ORDER BY/LIMIT — the
    * total-match count for the EXACT same WHERE clause (rules "apply now",
@@ -165,11 +168,16 @@ export function buildThreadSearchSql(
       : { sql: "1 = 0", params: [] as string[] }
     : { sql: "threads.account_id = $1", params: [accountId] }
   const params: unknown[] = [...accountScope.params]
-  const conditions: string[] = [
-    accountScope.sql,
-    "threads.is_trashed = 0",
-    "threads.is_spam = 0",
-  ]
+  // Positive `in:` scopes that name trash/spam/anywhere lift the default
+  // trash/spam exclusion; each scope branch applies its own exclusions
+  // where appropriate (see inScopeCondition below).
+  const liftsHiddenMail = parsed.inScopes.some(
+    (scope) => scope === "anywhere" || scope === "trash" || scope === "spam"
+  )
+  const conditions: string[] = [accountScope.sql]
+  if (!liftsHiddenMail) {
+    conditions.push("threads.is_trashed = 0", "threads.is_spam = 0")
+  }
 
   /**
    * The comparisons one column must satisfy for a FOLDED operator value
@@ -360,6 +368,143 @@ export function buildThreadSearchSql(
         WHERE m.thread_id = threads.id AND m.date >= $${params.length}
       )`
     )
+  }
+
+  // 9b. filename: — some attachment of some message in the thread has a
+  // filename matching the (folded) value. Inline parts count too; a
+  // message without attachments never matches.
+  const filenameCondition = (value: string, negate: boolean): string => {
+    const exists = `EXISTS (
+      SELECT 1 FROM messages m
+      JOIN attachments a ON a.message_id = m.id
+      WHERE m.thread_id = threads.id
+        AND ${foldedColumnMatch("a.filename", value)}
+    )`
+    return negate ? `NOT ${exists}` : exists
+  }
+  for (const value of parsed.filename) {
+    conditions.push(filenameCondition(value, false))
+  }
+  for (const value of parsed.negatedFilename) {
+    conditions.push(filenameCondition(value, true))
+  }
+
+  // 9c. in: — folder/scope membership. Known scopes resolve to the
+  // special-use labels (inbox/sent/drafts), the denormalized caches
+  // (archive/starred/trash/spam), or no restriction (anywhere); any other
+  // value is treated as a label/folder name with the same exact or
+  // trailing-segment match as label:. Positive scopes are OR-ed (a union);
+  // negated scopes exclude their raw membership.
+  const rawInScope = (scope: string): string => {
+    switch (scope) {
+      case "anywhere":
+        return "1 = 1"
+      case "trash":
+        return "threads.is_trashed = 1"
+      case "spam":
+        return "threads.is_spam = 1"
+      case "starred":
+        return "threads.is_starred = 1"
+      case "archive":
+        return "threads.is_archived = 1"
+      case "inbox":
+      case "sent":
+      case "drafts": {
+        params.push(scope)
+        const scopeParam = `$${params.length}`
+        return `EXISTS (
+          SELECT 1 FROM labels l
+          WHERE l.special_use = ${scopeParam}
+            AND l.account_id = threads.account_id
+            AND (threads.folder_label_id = l.id OR EXISTS (
+              SELECT 1 FROM thread_labels tl
+              WHERE tl.thread_id = threads.id AND tl.label_id = l.id
+            ))
+        )`
+      }
+      default:
+        return labelCondition(scope, false)
+    }
+  }
+  const inScopeCondition = (scope: string): string =>
+    scope === "anywhere" || scope === "trash" || scope === "spam"
+      ? rawInScope(scope)
+      : `((${rawInScope(scope)}) AND threads.is_trashed = 0 AND threads.is_spam = 0)`
+  if (parsed.inScopes.length > 0) {
+    conditions.push(
+      `(${parsed.inScopes.map((scope) => inScopeCondition(scope)).join(" OR ")})`
+    )
+  }
+  for (const scope of parsed.negatedInScopes) {
+    conditions.push(`NOT (${rawInScope(scope)})`)
+  }
+
+  // 9d. newer_than: / older_than: — relative age bounds resolved at query
+  // time against `now` (the caller's override for tests, else the clock).
+  // newer_than keeps messages at or after `now - age`; older_than keeps
+  // messages strictly before it (the same tile-without-gap convention as
+  // after:/before:).
+  const now = options?.now ?? Math.floor(Date.now() / 1000)
+  const ageBoundary = (age: RelativeAge): number => {
+    const unitSeconds =
+      age.unit === "d" ? 86_400 : age.unit === "m" ? 30 * 86_400 : 365 * 86_400
+    return now - age.count * unitSeconds
+  }
+  for (const age of parsed.newerThan) {
+    params.push(ageBoundary(age))
+    conditions.push(
+      `EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = threads.id AND m.date >= $${params.length}
+      )`
+    )
+  }
+  for (const age of parsed.olderThan) {
+    params.push(ageBoundary(age))
+    conditions.push(
+      `EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = threads.id AND m.date < $${params.length}
+      )`
+    )
+  }
+  for (const age of parsed.negatedNewerThan) {
+    params.push(ageBoundary(age))
+    conditions.push(
+      `NOT EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = threads.id AND m.date >= $${params.length}
+      )`
+    )
+  }
+  for (const age of parsed.negatedOlderThan) {
+    params.push(ageBoundary(age))
+    conditions.push(
+      `NOT EXISTS (
+        SELECT 1 FROM messages m
+        WHERE m.thread_id = threads.id AND m.date < $${params.length}
+      )`
+    )
+  }
+
+  // 9e. rfc822msgid: — exact Message-ID match, accepting the stored header
+  // with or without angle brackets, case-insensitively.
+  const messageIdCondition = (id: string, negate: boolean): string => {
+    params.push(id, `<${id}>`)
+    const bare = `$${params.length - 1}`
+    const wrapped = `$${params.length}`
+    const exists = `EXISTS (
+      SELECT 1 FROM messages m
+      WHERE m.thread_id = threads.id
+        AND m.message_id_header COLLATE NOCASE IN (${bare}, ${wrapped})
+    )`
+    return negate ? `NOT ${exists}` : exists
+  }
+  for (const id of parsed.messageIds) {
+    conditions.push(messageIdCondition(id, false))
+  }
+  for (const id of parsed.negatedMessageIds) {
+    conditions.push(messageIdCondition(id, true))
   }
 
   // 10. Free text — positive terms in ONE EXISTS (a single message must

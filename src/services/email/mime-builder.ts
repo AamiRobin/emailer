@@ -96,7 +96,7 @@ export function bytesToBase64Url(bytes: Uint8Array): string {
  * (chunked on code-point boundaries so multibyte characters survive).
  */
 export function encodeHeaderValue(value: string): string {
-  const sanitized = value.replace(/\r?\n[\t ]*/g, " ")
+  const sanitized = value.replace(/\r\n[\t ]*|[\r\n][\t ]*/g, " ")
   if (isAscii(sanitized)) return sanitized
   const encoder = new TextEncoder()
   const chunks: string[] = []
@@ -132,7 +132,7 @@ export function formatAddress(address: EmailAddress): string {
     return `${encodeHeaderValue(address.name)} <${email}>`
   }
   if (needsQuoting(address.name)) {
-    return `"${address.name.replace(/"/g, '\\"')}" <${email}>`
+    return `"${address.name.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}" <${email}>`
   }
   return `${address.name} <${email}>`
 }
@@ -160,9 +160,10 @@ function randomHex(byteLength: number): string {
 
 /** Fresh Message-ID anchored at the sender's domain. */
 export function generateMessageId(fromEmail: string): string {
-  const domain = fromEmail.includes("@")
+  const rawDomain = fromEmail.includes("@")
     ? (fromEmail.split("@").pop() ?? "emailer.local")
     : "emailer.local"
+  const domain = rawDomain.replace(/[\r\n]+/g, "") || "emailer.local"
   return `<${Date.now()}.${randomHex(8)}@${domain}>`
 }
 
@@ -228,7 +229,11 @@ function formatFilenameParam(filename: string): string {
  * it only needs line-wrapping. Unknown MIME types fall back to
  * application/octet-stream. */
 function attachmentPart(attachment: OutgoingAttachment): string {
-  const mimeType = attachment.mimeType?.trim() || "application/octet-stream"
+  const rawMime = attachment.mimeType?.replace(/[\r\n]+/g, " ").trim() ?? ""
+  const mimeType =
+    /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/i.test(rawMime)
+      ? rawMime
+      : "application/octet-stream"
   const filename = formatFilenameParam(attachment.filename)
   return [
     `Content-Type: ${mimeType}; name=${filename}`,
@@ -381,7 +386,9 @@ function alternativePart(input: SendEmailInput, boundary: string): string {
  * transport, not by this header).
  */
 export function buildMimeMessage(input: SendEmailInput): BuiltMime {
-  const messageId = input.messageId ?? generateMessageId(input.from.email)
+  const messageId = input.messageId
+    ? input.messageId.replace(/[\r\n]+/g, "")
+    : generateMessageId(input.from.email)
 
   // Inline images (batch C2): rewrite the body once, up front. When no
   // data:image src is present the html string comes back identical, so
@@ -402,6 +409,19 @@ export function buildMimeMessage(input: SendEmailInput): BuiltMime {
   const bcc = formatAddressList(input.bcc ?? [])
   if (bcc) headers.push(`Bcc: ${bcc}`)
   headers.push(`Subject: ${encodeHeaderValue(input.subject)}`)
+  if (input.requestReadReceipt) {
+    // RFC 8098: the receipt request names the sender's mailbox.
+    headers.push(
+      `Disposition-Notification-To: ${formatAddress(input.fromAlias ?? input.from)}`
+    )
+  }
+  if (input.importance === "high") {
+    headers.push("Importance: high")
+    headers.push("X-Priority: 1 (Highest)")
+  } else if (input.importance === "low") {
+    headers.push("Importance: low")
+    headers.push("X-Priority: 5 (Lowest)")
+  }
   // In-Reply-To/References echo hostile received headers — run them
   // through the same unfold/strip as every other header value so a
   // CR/LF inside can never start a new header line.

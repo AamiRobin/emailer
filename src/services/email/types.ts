@@ -15,6 +15,9 @@ export type AccountStatus = "active" | "auth-error"
 /** Transport security, mirroring the Rust `Security` enum. */
 export type SecurityKind = "tls" | "starttls" | "none"
 
+/** Message importance carried by the Importance / X-Priority headers. */
+export type EmailImportance = "high" | "low"
+
 /**
  * Mirrors the `accounts` table (see migrations.ts v1). `credentialsJson`
  * is the AES-GCM envelope placeholder — decryption lands in task 5.1 and
@@ -41,6 +44,13 @@ export interface EmailAccount {
   gmailHistoryId?: string
   labelsSyncedAt?: number
   status: AccountStatus
+  /** Per-account background sync cadence in minutes; 0 = manual only. */
+  syncIntervalMinutes?: number
+  /** IMAP IDLE watcher opt-in (IMAP accounts; default true). */
+  instantUpdates?: boolean
+  /** Per-account automatic Cc/Bcc recipients (Settings → Accounts). */
+  autoCc?: EmailAddress[]
+  autoBcc?: EmailAddress[]
   /** unix epoch seconds */
   lastSyncAt?: number
   lastFullSyncAt?: number
@@ -151,6 +161,11 @@ export interface NormalizedMessage {
   listUnsubscribe?: string
   /** `List-Unsubscribe-Post` value (one-click = "List-Unsubscribe=One-Click"). */
   listUnsubscribePost?: string
+  /** `Disposition-Notification-To` value, verbatim (RFC 8098 read receipt
+   * request). Undefined when the message did not request a receipt. */
+  readReceiptTo?: string
+  /** High/low importance parsed from Importance / X-Priority; undefined = normal. */
+  importance?: EmailImportance
   /**
    * Consolidated SPF/DKIM/DMARC verdicts from the message's
    * Authentication-Results headers (task 2.1, design D10) — compact
@@ -220,6 +235,21 @@ export interface SendEmailInput {
   references?: string
   /** Send with a specific Message-ID; when absent the server generates one. */
   messageId?: string
+  /**
+   * Ask the recipient's mail client for a read receipt (RFC 8098): adds a
+   * `Disposition-Notification-To` header naming the sender. IMAP accounts
+   * route through the TS MIME builder (raw SMTP) when set so the header is
+   * never lost.
+   */
+  requestReadReceipt?: boolean
+  /** High/low importance (Importance + X-Priority headers); omit for normal. */
+  importance?: EmailImportance
+  /**
+   * Complete prebuilt RFC 822 message (read receipts / MDN reports). When
+   * present every provider transmits these bytes verbatim — same contract
+   * as pgpMime, but not PGP-specific.
+   */
+  rawMime?: string
   /** Files to attach; both providers transmit them as multipart/mixed
    * parts around the alternative body. */
   attachments?: OutgoingAttachment[]
@@ -457,4 +487,35 @@ export interface EmailProvider {
   // ---- Connection ----
 
   testConnection(): Promise<ConnectionTestResult>
+
+  // ---- Server-side auto-reply (Gmail / Microsoft) ----
+
+  /**
+   * Read the mailbox's vacation responder. Only Gmail and Microsoft
+   * implement this; IMAP servers vary wildly (Sieve/ManageSieve), so the
+   * optional method is absent there and callers surface that limitation.
+   */
+  getAutoReplySettings?(): Promise<AutoReplySettings>
+
+  /** Replace the mailbox's vacation responder (same provider support). */
+  setAutoReplySettings?(settings: AutoReplySettings): Promise<void>
+}
+
+/** Who receives an auto-reply. `organization` means "my domain only" on
+ * Gmail and "internal only" on Microsoft (external audience none). */
+export type AutoReplyAudience = "everyone" | "contacts" | "organization"
+
+/**
+ * Provider-agnostic vacation-responder settings. Times are unix seconds
+ * (null = no schedule; both must be set or both null). `subject` is
+ * honored by Gmail only — Microsoft Graph auto-replies have no subject
+ * field and ignore it.
+ */
+export interface AutoReplySettings {
+  enabled: boolean
+  subject: string
+  body: string
+  startsAt: number | null
+  endsAt: number | null
+  audience: AutoReplyAudience
 }

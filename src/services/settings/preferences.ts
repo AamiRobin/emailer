@@ -65,6 +65,8 @@ const PREFERENCE_KEYS = {
    * toggle and re-applied at boot; the same single-dial shape as
    * mail.readingPane. */
   composerMode: "mail.composerMode",
+  /** Native spellcheck in the composer body (default ON). */
+  spellcheck: "mail.spellcheck",
   accentId: "appearance.accentId",
   themeMode: "appearance.themeMode",
   /** Per-account undo-send window base; the accountId is appended as
@@ -166,6 +168,11 @@ const PREFERENCE_KEYS = {
    * deliberately NOT gated by it. The reading settings section is the
    * writer. */
   markReadOnOpen: "mail.markReadOnOpen",
+  /** Mark-as-read timing (parity round 4): "immediate" | "2s" | "5s" |
+   * "never". The legacy boolean key above stays mirrored for older builds
+   * and callers; `getMarkReadTiming` falls back to it when this row is
+   * absent (false → "never", otherwise "immediate"). */
+  markReadTiming: "mail.markReadTiming",
   /** Notification sounds (task 1.5, settings spec, design D12): one
    * GLOBAL boolean each for the new-mail chime (default ON — matches the
    * notifications toggle's default and the historical behavior once a
@@ -190,6 +197,16 @@ const PREFERENCE_KEYS = {
 /** Theme mode as next-themes models it (theme-provider passes it to
  * setTheme; "system" follows the OS setting live). */
 export type ThemeMode = "light" | "dark" | "system"
+
+/** When opening a thread marks its unread messages read. */
+export type MarkReadTiming = "immediate" | "2s" | "5s" | "never"
+
+const MARK_READ_TIMINGS: readonly MarkReadTiming[] = [
+  "immediate",
+  "2s",
+  "5s",
+  "never",
+]
 
 export type DensityPreset = "compact" | "default" | "relaxed"
 
@@ -870,9 +887,9 @@ export async function getMalwareLookupApiKey(
     const key = await decryptCredentials<string>(trimmed)
     return typeof key === "string" ? key.trim() : ""
   } catch {
-    // Not a valid envelope: a legacy plaintext row (or an unreadable key
-    // store) — the value itself is still the key.
-    return trimmed
+    // Only treat non-envelope values as legacy plaintext rows; never leak
+    // an unreadable `vN.` ciphertext envelope as the upstream API key.
+    return /^v\d+\./.test(trimmed) ? "" : trimmed
   }
 }
 
@@ -922,6 +939,26 @@ export async function setJunkFilterEnabledPreference(
   enabled: boolean
 ): Promise<void> {
   await setSetting(executor, junkFilterEnabledSettingKey(accountId), enabled)
+}
+
+/** Native spellcheck in the composer body: default ON. */
+export async function getSpellcheckPreference(
+  executor: SqlExecutor
+): Promise<boolean> {
+  const stored = await getSetting<unknown>(
+    executor,
+    PREFERENCE_KEYS.spellcheck,
+    true
+  )
+  return stored !== false
+}
+
+/** Persist the composer spellcheck toggle. */
+export async function setSpellcheckPreference(
+  executor: SqlExecutor,
+  enabled: boolean
+): Promise<void> {
+  await setSetting(executor, PREFERENCE_KEYS.spellcheck, enabled)
 }
 
 // ---------------------------------------------------------------------------
@@ -1122,20 +1159,67 @@ export async function setGravatarEnabledPreference(
  * it, right before it would mark the thread read.
  */
 export async function getMarkReadOnOpen(executor: SqlExecutor): Promise<boolean> {
-  const stored = await getSetting<unknown>(
-    executor,
-    PREFERENCE_KEYS.markReadOnOpen,
-    true
-  )
-  return stored !== false
+  return (await getMarkReadTiming(executor)) !== "never"
 }
 
-/** Persist the mark-as-read-on-open toggle. */
+/** Persist the mark-as-read-on-open toggle (mirrors the timing key so
+ * both readers agree: on → immediate, off → never). */
 export async function setMarkReadOnOpenPreference(
   executor: SqlExecutor,
   enabled: boolean
 ): Promise<void> {
-  await setSetting(executor, PREFERENCE_KEYS.markReadOnOpen, enabled)
+  await Promise.all([
+    setSetting(executor, PREFERENCE_KEYS.markReadOnOpen, enabled),
+    setSetting(
+      executor,
+      PREFERENCE_KEYS.markReadTiming,
+      enabled ? "immediate" : "never"
+    ),
+  ])
+}
+
+/**
+ * How long after opening a thread its unread messages become read.
+ * Reads the explicit timing row; when absent (older install or untouched
+ * database), falls back to the legacy boolean (false → "never", anything
+ * else → "immediate") so existing users keep their choice.
+ */
+export async function getMarkReadTiming(
+  executor: SqlExecutor
+): Promise<MarkReadTiming> {
+  const stored = await getSetting<unknown>(
+    executor,
+    PREFERENCE_KEYS.markReadTiming,
+    null
+  )
+  if (
+    typeof stored === "string" &&
+    MARK_READ_TIMINGS.includes(stored as MarkReadTiming)
+  ) {
+    return stored as MarkReadTiming
+  }
+  const legacy = await getSetting<unknown>(
+    executor,
+    PREFERENCE_KEYS.markReadOnOpen,
+    true
+  )
+  return legacy === false ? "never" : "immediate"
+}
+
+/** Persist the mark-as-read timing and mirror the legacy boolean. */
+export async function setMarkReadTimingPreference(
+  executor: SqlExecutor,
+  timing: MarkReadTiming
+): Promise<void> {
+  if (!MARK_READ_TIMINGS.includes(timing)) return
+  await Promise.all([
+    setSetting(executor, PREFERENCE_KEYS.markReadTiming, timing),
+    setSetting(
+      executor,
+      PREFERENCE_KEYS.markReadOnOpen,
+      timing !== "never"
+    ),
+  ])
 }
 
 // ---------------------------------------------------------------------------

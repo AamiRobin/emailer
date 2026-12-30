@@ -5,7 +5,11 @@ import {
   listAccountColorSources,
   type AccountColorSource,
 } from "@/services/db/account-profiles"
-import { UNREAD_BADGE_THREAD_EXCLUSION } from "@/services/db/accounts"
+import {
+  parseAccountAddressList,
+  UNREAD_BADGE_THREAD_EXCLUSION,
+} from "@/services/db/accounts"
+import type { EmailAddress } from "@/services/email/types"
 import type { SqlExecutor } from "@/services/db/executor"
 import { getExecutor } from "@/services/db/executor"
 import {
@@ -78,6 +82,13 @@ export interface AccountInfo {
    * reminder scheduler reads the row directly.
    */
   reminderLeadMinutes?: number | null
+  /** Scheduled sync cadence in minutes (0 = manual only). */
+  syncIntervalMinutes?: number
+  /** IMAP IDLE instant updates opt-in. */
+  instantUpdates?: boolean
+  /** Automatic Cc/Bcc defaults applied to fresh composer drafts. */
+  autoCc?: EmailAddress[]
+  autoBcc?: EmailAddress[]
 }
 
 interface AccountState {
@@ -119,13 +130,24 @@ interface AccountRow {
   last_sync_at: number | null
   history_window: string | null
   reminder_lead_minutes: number | null
+  sync_interval_minutes: number
+  instant_updates: number
+  auto_cc_json: string | null
+  auto_bcc_json: string | null
   is_active: number
 }
 
 function toAccountInfo(row: AccountRow, unreadCount: number): AccountInfo {
+  const autoCc = parseAccountAddressList(row.auto_cc_json)
+  const autoBcc = parseAccountAddressList(row.auto_bcc_json)
   return {
     id: row.id,
-    type: row.type === "imap" ? "imap" : "gmail",
+    type:
+      row.type === "imap"
+        ? "imap"
+        : row.type === "microsoft"
+          ? "microsoft"
+          : "gmail",
     email: row.email,
     displayName: row.display_name,
     status: row.status === "auth-error" ? "auth-error" : "active",
@@ -133,6 +155,10 @@ function toAccountInfo(row: AccountRow, unreadCount: number): AccountInfo {
     lastSyncAt: row.last_sync_at,
     historyWindow: parseHistoryWindow(row.history_window),
     reminderLeadMinutes: row.reminder_lead_minutes,
+    syncIntervalMinutes: row.sync_interval_minutes,
+    instantUpdates: row.instant_updates !== 0,
+    ...(autoCc.length > 0 ? { autoCc } : {}),
+    ...(autoBcc.length > 0 ? { autoBcc } : {}),
   }
 }
 
@@ -190,7 +216,8 @@ async function loadAccounts(
 }> {
   const rows = await executor.select<AccountRow>(
     `SELECT id, type, email, display_name, status, last_sync_at,
-            history_window, reminder_lead_minutes, is_active
+            history_window, reminder_lead_minutes, sync_interval_minutes,
+            instant_updates, auto_cc_json, auto_bcc_json, is_active
      FROM accounts
      ORDER BY created_at ASC, id ASC`
   )

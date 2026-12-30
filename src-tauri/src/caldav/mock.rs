@@ -148,7 +148,7 @@ pub(crate) fn raw_response(
 ) -> String {
     format!(
         "HTTP/1.1 {status} {reason}\r\n{header}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.as_bytes().len()
+        body.len()
     )
 }
 
@@ -201,9 +201,7 @@ pub(crate) async fn spawn_routes(routes: Vec<Route>) -> RouteMock {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 let find = |filter: &dyn Fn(&Route) -> bool| {
-                    routes
-                        .iter()
-                        .position(|route| filter(route))
+                    routes.iter().position(filter)
                 };
                 let position = find(&|route| route.matches(&recorded) && route.depth.is_some())
                     .or_else(|| {

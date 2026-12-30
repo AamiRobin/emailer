@@ -33,8 +33,7 @@ const VERDICT_CHIP: Record<
 > = {
   pass: {
     Icon: ShieldCheck,
-    className:
-      "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-500",
+    className: "border-success/30 bg-success-surface text-success",
   },
   fail: {
     Icon: ShieldX,

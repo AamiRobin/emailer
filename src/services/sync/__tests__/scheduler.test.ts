@@ -713,6 +713,39 @@ describe("scheduler → new-mail notification and badge wiring", () => {
     // The badge reflects DB truth regardless of sync errors (0 unread).
     expect(vi.mocked(updateUnreadBadge)).toHaveBeenCalledWith(0)
   })
+
+  it("scheduled ticks respect per-account intervals and skip manual-only accounts", async () => {
+    vi.useFakeTimers()
+    const calls: string[] = []
+    setSyncAccountImplForTests(async (account: EmailAccount) => {
+      calls.push(account.id)
+      return undefined
+    })
+    const everyMinute = await createAccountRow("gmail")
+    const manualOnly = await createAccountRow("gmail")
+    const slow = await createAccountRow("gmail")
+
+    await executor?.execute(
+      "UPDATE accounts SET sync_interval_minutes = 0 WHERE id = $1",
+      [manualOnly]
+    )
+    await executor?.execute(
+      "UPDATE accounts SET sync_interval_minutes = 15, last_sync_at = $1 WHERE id = $2",
+      [Math.floor(Date.now() / 1000), slow]
+    )
+
+    startScheduler({ intervalMs: 60_000 })
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(calls).toEqual([everyMinute])
+    expect(calls).not.toContain(manualOnly)
+    expect(calls).not.toContain(slow)
+
+    // Manual refresh still syncs every active account, regardless of cadence.
+    calls.length = 0
+    await triggerRefresh()
+    expect(calls.sort()).toEqual([everyMinute, manualOnly, slow].sort())
+  })
 })
 
 describe("sync store", () => {

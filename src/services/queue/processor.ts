@@ -26,6 +26,7 @@ import type { GmailTokenEnvelope } from "../email/token-manager"
 import { createTokenSource } from "../email/token-manager"
 import { createGmailClient } from "../email/gmail-api"
 import { decomposeMimeMessage, stringToBase64Url } from "../email/mime-builder"
+import { parseImportanceHeaders } from "../email/importance"
 import {
   getScheduledSend,
   markScheduledSendFailed,
@@ -929,6 +930,15 @@ function rebuildSendInputFromMime(
   if (messageId !== undefined) input.messageId = messageId
   if (inReplyTo !== undefined) input.inReplyTo = inReplyTo
   if (references !== undefined) input.references = references
+  // Preserve a read-receipt request across the SMTP scheduled-send rebuild.
+  if (storedHeader(mime, "disposition-notification-to") !== undefined) {
+    input.requestReadReceipt = true
+  }
+  const importance = parseImportanceHeaders(
+    storedHeader(mime, "importance"),
+    storedHeader(mime, "x-priority")
+  )
+  if (importance) input.importance = importance
   return input
 }
 

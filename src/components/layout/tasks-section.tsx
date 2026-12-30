@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { format, fromUnixTime, isToday, isTomorrow } from "date-fns"
 import {
   ArrowDownUp,
+  CalendarClock,
   Check,
   ChevronDown,
   ChevronRight,
@@ -59,30 +60,32 @@ export function TasksSection() {
       <nav
         aria-label="Tasks"
         data-testid="tasks-section"
-        className="grid items-start gap-0.5 p-2"
+        className="grid items-start gap-0 px-2 py-1"
       >
         <div className="flex items-center justify-between gap-1 pr-0.5">
-          <p className="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+          <p className="px-2.5 py-0.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">
             Tasks
           </p>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            data-testid="tasks-sort-toggle"
-            aria-label={
-              sort === "due"
-                ? "Sorted by due date — switch to creation order"
-                : "Sorted by creation order — switch to due date"
-            }
-            title={
-              sort === "due"
-                ? "Sorted by due date — switch to creation order"
-                : "Sorted by creation order — switch to due date"
-            }
-            onClick={() => setSort((current) => (current === "due" ? "created" : "due"))}
-          >
-            <ArrowDownUp />
-          </Button>
+          {open.length > 0 && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              data-testid="tasks-sort-toggle"
+              aria-label={
+                sort === "due"
+                  ? "Sorted by due date — switch to creation order"
+                  : "Sorted by creation order — switch to due date"
+              }
+              title={
+                sort === "due"
+                  ? "Sorted by due date — switch to creation order"
+                  : "Sorted by creation order — switch to due date"
+              }
+              onClick={() => setSort((current) => (current === "due" ? "created" : "due"))}
+            >
+              <ArrowDownUp />
+            </Button>
+          )}
         </div>
         {/* The spec's one-action entry point (tasks spec "Today's and
             overdue tasks SHALL be reachable in one action"): the pill is
@@ -93,10 +96,12 @@ export function TasksSection() {
           aria-pressed={todayOnly}
           className={cn(
             buttonRowClasses,
-            todayOnly ? "bg-muted text-foreground" : "text-muted-foreground"
+            "h-7 font-medium text-foreground transition-colors hover:bg-muted/70",
+            todayOnly && "bg-muted"
           )}
           onClick={() => setTodayOnly((value) => !value)}
         >
+          <CalendarClock className="size-3.5 shrink-0" aria-hidden />
           Today &amp; overdue
           {todayCount > 0 && (
             <span className="ml-auto rounded-full bg-muted px-1.5 text-xs font-medium tabular-nums">
@@ -107,7 +112,7 @@ export function TasksSection() {
         {visible.length === 0 ? (
           <p
             data-testid="tasks-empty"
-            className="px-2 py-1 text-sm text-muted-foreground"
+            className="px-2.5 py-1 text-xs text-muted-foreground"
           >
             {todayOnly ? "Nothing due today" : "No open tasks"}
           </p>
@@ -162,7 +167,7 @@ export function TasksSection() {
 
 /** Shared row-button styling for the section's full-width text rows. */
 const buttonRowClasses =
-  "flex w-full items-center gap-1 rounded-md px-2 py-1 text-start text-sm hover:bg-accent/50"
+  "flex w-full items-center gap-1 rounded-md border border-transparent px-2.5 py-1 text-start text-[0.8rem] hover:bg-accent/50"
 
 /**
  * The spec's one-action filter membership: open tasks due by the END of

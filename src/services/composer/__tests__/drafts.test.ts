@@ -80,6 +80,23 @@ describe("drafts service", () => {
       expect(saved.createdAt).toBeGreaterThan(0)
     })
 
+    it("persists importance across save and resume and clears it when normal", async () => {
+      const accountId = await createAccount(executor)
+      const saved = await saveDraft(executor, {
+        accountId,
+        draftKey: "key-importance",
+        draft: draftInput({ importance: "high" }),
+      })
+      expect((await getDraft(executor, saved.id))?.importance).toBe("high")
+
+      await saveDraft(executor, {
+        accountId,
+        draftKey: "key-importance",
+        draft: draftInput({ importance: undefined }),
+      })
+      expect((await getDraft(executor, saved.id))?.importance).toBeUndefined()
+    })
+
     it("stores empty recipient lists and optional fields as absent", async () => {
       const accountId = await createAccount(executor)
       const saved = await saveDraft(executor, {

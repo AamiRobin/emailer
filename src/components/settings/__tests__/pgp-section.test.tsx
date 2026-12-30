@@ -531,7 +531,7 @@ describe("PgpSection key management", () => {
 
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Make k2@example.com the default key",
+        name: "Set Default for k2@example.com",
       })
     )
     await waitFor(() => {
@@ -581,7 +581,7 @@ describe("PgpSection key management", () => {
     render(<PgpSection />)
     fireEvent.click(
       await screen.findByRole("button", {
-        name: "Copy the public key for grace@example.com",
+        name: "Copy Public Key for grace@example.com",
       })
     )
     await waitFor(() => {

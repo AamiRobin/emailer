@@ -2,6 +2,7 @@ import {
   isEmptyQuery,
   parseSearchQuery,
   type ParsedQuery,
+  type RelativeAge,
 } from "../search/parser"
 import type { IngestionEvent } from "./ingestion"
 
@@ -142,6 +143,32 @@ export const RULE_CONDITION_OPERATORS: readonly RuleConditionOperator[] = [
     example: "label:receipts",
   },
   {
+    token: "filename:",
+    matches: "an attachment filename contains the value",
+    example: "filename:invoice",
+  },
+  {
+    token: "in:",
+    matches:
+      "the message is in that folder/scope (inbox, sent, drafts, archive, spam, trash, starred) or label",
+    example: "in:inbox",
+  },
+  {
+    token: "newer_than:",
+    matches: "the message date is within the last <N>d/m/y",
+    example: "newer_than:7d",
+  },
+  {
+    token: "older_than:",
+    matches: "the message date is older than <N>d/m/y",
+    example: "older_than:1y",
+  },
+  {
+    token: "rfc822msgid:",
+    matches: "the Message-ID header equals the value (angle brackets optional)",
+    example: "rfc822msgid:abc@example.com",
+  },
+  {
     token: "has:attachment",
     matches: "the message has attachment parts (no value)",
     example: "has:attachment",
@@ -245,6 +272,34 @@ export function messageMatchesCriteria(
   if (parsed.hasAttachment && !event.hasAttachments) return false
   if (parsed.isUnread && event.isRead) return false
   if (parsed.isStarred && !event.isStarred) return false
+  const attachmentNames = event.attachmentNames ?? []
+  if (
+    parsed.filename.length > 0 &&
+    !parsed.filename.some((value) =>
+      attachmentNames.some((name) => containsIgnoreCase(name, value))
+    )
+  ) {
+    return false
+  }
+  if (
+    parsed.inScopes.length > 0 &&
+    !parsed.inScopes.some((scope) => matchesInScope(scope, event))
+  ) {
+    return false
+  }
+  const now = Math.floor(Date.now() / 1000)
+  if (
+    !parsed.newerThan.every((age) => event.date >= relativeAgeBoundary(age, now)) ||
+    !parsed.olderThan.every((age) => event.date < relativeAgeBoundary(age, now))
+  ) {
+    return false
+  }
+  if (
+    parsed.messageIds.length > 0 &&
+    !parsed.messageIds.some((id) => messageIdMatches(event.messageIdHeader, id))
+  ) {
+    return false
+  }
   if (!sizeWithinBounds(event.sizeEstimate, parsed.larger, parsed.smaller)) {
     return false
   }
@@ -317,11 +372,80 @@ export function messageMatchesCriteria(
   if (parsed.negatedFlags.hasAttachment && event.hasAttachments) return false
   if (parsed.negatedFlags.isUnread && !event.isRead) return false
   if (parsed.negatedFlags.isStarred && event.isStarred) return false
+  if (
+    parsed.negatedFilename.some((value) =>
+      attachmentNames.some((name) => containsIgnoreCase(name, value))
+    )
+  ) {
+    return false
+  }
+  if (
+    parsed.negatedInScopes.some((scope) => matchesInScope(scope, event))
+  ) {
+    return false
+  }
+  if (
+    parsed.negatedNewerThan.some(
+      (age) => event.date >= relativeAgeBoundary(age, now)
+    ) ||
+    parsed.negatedOlderThan.some(
+      (age) => event.date < relativeAgeBoundary(age, now)
+    )
+  ) {
+    return false
+  }
+  if (
+    parsed.negatedMessageIds.some((id) =>
+      messageIdMatches(event.messageIdHeader, id)
+    )
+  ) {
+    return false
+  }
   return parsed.negatedFreeText.every(
     (term) =>
       !containsIgnoreCase(event.subject, term) &&
       !containsIgnoreCase(event.snippet, term)
   )
+}
+
+/** The ONE message's scope membership for `in:` (known special-use roles
+ * or a label/folder name with the same exact / trailing-segment rule as
+ * label:). `starred` rides the flagged bit; `trash`/`spam`/`archive` and
+ * the folder roles ride the engine-supplied special-use list. */
+function matchesInScope(scope: string, event: IngestionEvent): boolean {
+  if (scope === "anywhere") return true
+  if (scope === "starred") {
+    return event.isStarred || (event.specialUses ?? []).includes("starred")
+  }
+  if (
+    scope === "inbox" ||
+    scope === "sent" ||
+    scope === "drafts" ||
+    scope === "archive" ||
+    scope === "spam" ||
+    scope === "trash"
+  ) {
+    return (event.specialUses ?? []).includes(scope)
+  }
+  return event.labelNames.some((name) => matchesLabelName(scope, name))
+}
+
+/** `newer_than:` / `older_than:` boundary against `now` (d/m/y units). */
+function relativeAgeBoundary(age: RelativeAge, now: number): number {
+  const unitSeconds =
+    age.unit === "d" ? 86_400 : age.unit === "m" ? 30 * 86_400 : 365 * 86_400
+  return now - age.count * unitSeconds
+}
+
+/** Exact RFC 5322 Message-ID match, tolerating angle brackets either side. */
+function messageIdMatches(
+  header: string | null | undefined,
+  expected: string
+): boolean {
+  if (!header) return false
+  const normalize = (value: string): string =>
+    value.trim().replace(/^<+/, "").replace(/>+$/, "").toLowerCase()
+  return normalize(header) === normalize(expected)
 }
 
 /** Every larger: threshold exceeded and every smaller: threshold held by

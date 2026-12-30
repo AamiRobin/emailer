@@ -1,5 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { Loader2 } from "lucide-react"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
@@ -158,6 +159,7 @@ export function SemanticSearchSection() {
         "[settings] failed to persist the semantic search flag",
         error
       )
+      toast.error("Could not update semantic search setting")
     }
   }
 
@@ -189,7 +191,7 @@ export function SemanticSearchSection() {
       : null
 
   return (
-    <div
+    <section
       data-testid="semantic-search-section"
       className="flex flex-col gap-2"
       aria-label="Semantic search"
@@ -216,7 +218,10 @@ export function SemanticSearchSection() {
       </div>
 
       {loading ? (
-        <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <p
+          role="status"
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
           <Loader2 className="size-3 animate-spin" aria-hidden />
           Loading…
         </p>
@@ -243,7 +248,14 @@ export function SemanticSearchSection() {
                 {downloadPercent !== null ? ` (${downloadPercent}%)` : ""}
               </p>
               {downloadPercent !== null && (
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  role="progressbar"
+                  aria-label="Semantic model download progress"
+                  aria-valuenow={downloadPercent}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                >
                   <div
                     className="h-full bg-primary transition-all"
                     style={{ width: `${downloadPercent}%` }}
@@ -316,7 +328,7 @@ export function SemanticSearchSection() {
           {spilled !== null && spilled > 0 && (
             <p
               data-testid="semantic-index-spill"
-              className="text-xs text-amber-600 dark:text-amber-400"
+              className="text-xs text-warning"
             >
               This mailbox holds more than the in-memory limit — the{" "}
               {spilled.toLocaleString()} oldest threads are not part of
@@ -325,6 +337,6 @@ export function SemanticSearchSection() {
           )}
         </>
       ) : null}
-    </div>
+    </section>
   )
 }

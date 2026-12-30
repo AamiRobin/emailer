@@ -411,6 +411,60 @@ describe("draft resume (openDraftForResume / resumeDraft)", () => {
   })
 })
 
+describe("automatic Cc/Bcc copies", () => {
+  it("adds the account's defaults to a fresh reply", async () => {
+    const { threadId } = await seedReplyThread()
+    await executor.execute(
+      "UPDATE accounts SET auto_cc_json = $1, auto_bcc_json = $2 WHERE id = $3",
+      [
+        JSON.stringify([{ name: "Ada", email: "ada@example.com" }]),
+        JSON.stringify([{ email: "archive@example.com" }]),
+        accountId,
+      ]
+    )
+    await useAccountStore.getState().reload()
+
+    const opened = await openReplyForThread({
+      threadId,
+      replyAll: false,
+      accountId,
+    })
+
+    expect(opened).toBe(true)
+    const composer = useComposerStore.getState()
+    expect(composer.cc).toEqual([{ name: "Ada", email: "ada@example.com" }])
+    expect(composer.bcc).toEqual([{ email: "archive@example.com" }])
+    expect(composer.showCc).toBe(true)
+    expect(composer.showBcc).toBe(true)
+  })
+
+  it("does not re-add defaults when resuming a saved draft", async () => {
+    await seedReplyThread()
+    await executor.execute(
+      "UPDATE accounts SET auto_cc_json = $1 WHERE id = $2",
+      [JSON.stringify([{ email: "ada@example.com" }]), accountId]
+    )
+    await useAccountStore.getState().reload()
+    const saved = await saveDraft(executor, {
+      accountId,
+      draftKey: "draft-key-auto-1",
+      draft: {
+        to: [{ email: "grace@example.com" }],
+        cc: [],
+        bcc: [],
+        subject: "No auto copy on resume",
+        bodyHtml: "<p>body</p>",
+      },
+    })
+
+    const resumed = await resumeDraft(executor, saved.id)
+
+    expect(resumed).toBe(true)
+    expect(useComposerStore.getState().cc).toEqual([])
+    expect(useComposerStore.getState().bcc).toEqual([])
+  })
+})
+
 describe("signature selection defaults (batch C1, fix 3)", () => {
   it("a reply prefill selects the account's embedded signature", async () => {
     const { threadId } = await seedReplyThread()

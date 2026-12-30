@@ -27,6 +27,7 @@ import {
   type ParsedEml,
 } from "../email/invoke"
 import { base64ToBytes } from "../email/mime-builder"
+import { normalizeImportance } from "../email/importance"
 import { getProvider } from "../email/provider-factory"
 import type { AccountType, ProviderCredentials } from "../email/types"
 import { createUserLabel } from "../labels/label-admin"
@@ -592,6 +593,7 @@ async function insertImportedMessage(
     bodyHtml: parsed.htmlBody ?? undefined,
     bodyText: parsed.textBody ?? undefined,
     headers: buildStoredHeaders(parsed),
+    importance: normalizeImportance(parsed.importance),
     sizeEstimate: parsed.size,
     // Imported backup mail never announces: READ (module docs).
     isRead: true,
@@ -676,6 +678,12 @@ function buildStoredHeaders(parsed: ParsedEml): string | undefined {
     parsed.listUnsubscribePost !== null
   ) {
     headers["list-unsubscribe-post"] = parsed.listUnsubscribePost
+  }
+  if (
+    parsed.dispositionNotificationTo !== undefined &&
+    parsed.dispositionNotificationTo !== null
+  ) {
+    headers["disposition-notification-to"] = parsed.dispositionNotificationTo
   }
   return Object.keys(headers).length > 0 ? JSON.stringify(headers) : undefined
 }

@@ -278,3 +278,49 @@ describe("rule criteria negation, size and dates", () => {
     expect(matches("-from:sender@example.com", event())).toBe(false)
   })
 })
+
+describe("parity round 4 operators", () => {
+  it("filename: matches attachment names (case-insensitive, negatable)", () => {
+    const withAttachment = event({ attachmentNames: ["Q3 Report.pdf"] })
+    expect(matches("filename:report", withAttachment)).toBe(true)
+    expect(matches("filename:REPORT.PDF", withAttachment)).toBe(true)
+    expect(matches("filename:invoice", withAttachment)).toBe(false)
+    expect(matches("filename:report", event())).toBe(false)
+    expect(matches("-filename:report", withAttachment)).toBe(false)
+    expect(matches("-filename:invoice", withAttachment)).toBe(true)
+  })
+
+  it("in: matches special-use roles, labels and starred; multiple positives OR", () => {
+    const inbox = event({
+      specialUses: ["inbox"],
+      labelNames: ["INBOX", "Finance/Receipts"],
+    })
+    expect(matches("in:inbox", inbox)).toBe(true)
+    expect(matches("in:inbox in:trash", inbox)).toBe(true)
+    expect(matches("in:trash", inbox)).toBe(false)
+    expect(matches("in:receipts", inbox)).toBe(true)
+    expect(matches("in:anywhere", event())).toBe(true)
+    expect(matches("in:starred", event({ isStarred: true }))).toBe(true)
+    expect(matches("-in:inbox", inbox)).toBe(false)
+    expect(matches("-in:inbox", event({ specialUses: ["sent"] }))).toBe(true)
+  })
+
+  it("newer_than:/older_than: compare the arrival date against now", () => {
+    const now = Math.floor(Date.now() / 1000)
+    const twoDaysAgo = event({ date: now - 2 * 86_400 })
+    expect(matches("newer_than:7d", twoDaysAgo)).toBe(true)
+    expect(matches("newer_than:1d", twoDaysAgo)).toBe(false)
+    expect(matches("older_than:1d", twoDaysAgo)).toBe(true)
+    expect(matches("older_than:3d", twoDaysAgo)).toBe(false)
+    expect(matches("-newer_than:7d", twoDaysAgo)).toBe(false)
+    expect(matches("-older_than:1d", twoDaysAgo)).toBe(false)
+  })
+
+  it("rfc822msgid: matches the Message-ID header with optional angle brackets", () => {
+    const message = event({ messageIdHeader: "<ABC@Example.com>" })
+    expect(matches("rfc822msgid:abc@example.com", message)).toBe(true)
+    expect(matches("rfc822msgid:<abc@example.com>", message)).toBe(true)
+    expect(matches("rfc822msgid:other@example.com", message)).toBe(false)
+    expect(matches("-rfc822msgid:abc@example.com", message)).toBe(false)
+  })
+})

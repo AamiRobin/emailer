@@ -205,13 +205,29 @@ fn decode_chunked(mut body: &[u8]) -> Vec<u8> {
 }
 
 /// Split an absolute https URL into (host, path); `None` for anything
-/// else — redirects are only followed to HTTPS origins.
+/// else — redirects are only followed to HTTPS origins. Rejects control
+/// chars, whitespace, fragments, and embedded userinfo so a redirect
+/// header can never inject request headers.
 fn split_https_url(url: &str) -> Option<(String, String)> {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) || url.contains('#') {
+        return None;
+    }
     let rest = url.strip_prefix("https://")?;
-    Some(match rest.find('/') {
-        Some(index) => (rest[..index].to_string(), rest[index..].to_string()),
-        None => (rest.to_string(), "/".to_string()),
-    })
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(index) => {
+            let tail = if rest.as_bytes()[index] == b'?' {
+                format!("/{}", &rest[index..])
+            } else {
+                rest[index..].to_string()
+            };
+            (&rest[..index], tail)
+        }
+        None => (rest, "/".to_string()),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    Some((authority.to_string(), path))
 }
 
 /// True only for the hosts a redirect hop may go to: gravatar.com
@@ -227,7 +243,7 @@ fn is_gravatar_host(host: &str) -> bool {
 /// when it is HTTPS AND confined to gravatar.com / *.gravatar.com.
 fn redirect_target(location: &str) -> Result<(String, String), String> {
     let (host, path) =
-        split_https_url(location).ok_or_else(|| format!("refusing non-HTTPS gravatar redirect: {location}"))?;
+        split_https_url(location).ok_or_else(|| "refusing non-HTTPS or malformed gravatar redirect".to_string())?;
     if !is_gravatar_host(&host) {
         return Err(format!("refusing gravatar redirect to a non-gravatar host: {host}"));
     }
@@ -252,13 +268,13 @@ async fn fetch_gravatar_bytes(hash: &str) -> Result<Option<Vec<u8>>, String> {
             404 => return Ok(None),
             301 | 302 | 303 | 307 | 308 => {
                 let Some(location) = response.location else {
-                    return Err(format!("gravatar redirect without Location header ({host}{path})"));
+                    return Err(format!("gravatar redirect without Location header ({host})"));
                 };
                 let (next_host, next_path) = redirect_target(&location)?;
                 host = next_host;
                 path = next_path;
             }
-            status => return Err(format!("gravatar returned HTTP {status} for {host}{path}")),
+            status => return Err(format!("gravatar returned HTTP {status} from {host}")),
         }
     }
     Err(format!("gravatar redirect chain exceeded {MAX_REDIRECTS} hops"))

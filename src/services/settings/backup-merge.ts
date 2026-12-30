@@ -1,4 +1,5 @@
 import type { SqlExecutor } from "../db/executor"
+import { stripAiConfigSecrets } from "../db/backup-snapshot"
 
 /**
  * Merge-mode restore (task 5.3, data-portability spec "merge behaviors"):
@@ -243,12 +244,26 @@ export async function mergeSnapshotInto(
     }>("SELECT key, value, updated_at FROM settings ORDER BY key ASC")
     for (const setting of settings) {
       checkAbort(options.signal)
+      // Never import secrets (legacy plaintext or sealed envelopes) from a
+      // backup archive — users re-enter API keys and PGP private keys.
+      if (
+        setting.key === "mail.malwareLookupApiKey" ||
+        setting.key.startsWith("mail.pgp.privateKeys:")
+      ) {
+        continue
+      }
       const signatureMatch = /^signature:(.+)$/.exec(setting.key)
       let key = setting.key
       if (signatureMatch) {
         const mapped = accountMap.get(signatureMatch[1])
         if (!mapped) continue
         key = `signature:${mapped}`
+      }
+      let value = setting.value
+      if (key === "ai.config") {
+        const stripped = stripAiConfigSecrets(value)
+        if (stripped === null) continue
+        value = stripped
       }
       const existing = await live.select<{ key: string }>(
         "SELECT key FROM settings WHERE key = $1 LIMIT 1",
@@ -257,7 +272,7 @@ export async function mergeSnapshotInto(
       if (existing.length > 0) continue
       await live.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)",
-        [key, setting.value, setting.updated_at]
+        [key, value, setting.updated_at]
       )
       summary.settingsAdded += 1
     }

@@ -352,7 +352,7 @@ describe("splits tab bar (task 9.3)", () => {
     await seedMailbox()
     render(<SplitsTabBar />)
 
-    fireEvent.click(screen.getByRole("button", { name: "Split options" }))
+    fireEvent.click(screen.getByRole("button", { name: /split options/i }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "New split…" }))
 
     const dialog = await screen.findByRole("dialog")
@@ -385,7 +385,7 @@ describe("splits tab bar (task 9.3)", () => {
     render(<SplitsTabBar />)
     await screen.findByTestId("split-tab")
 
-    fireEvent.click(screen.getByRole("button", { name: "Split options" }))
+    fireEvent.click(screen.getByRole("button", { name: /split options/i }))
     fireEvent.click(await screen.findByRole("menuitem", { name: "New split…" }))
 
     const dialog = await screen.findByRole("dialog")
@@ -409,7 +409,7 @@ describe("splits tab bar (task 9.3)", () => {
     render(<SplitsTabBar />)
     expect(screen.queryByTestId("split-tab")).toBeNull()
 
-    fireEvent.click(screen.getByRole("button", { name: "Split options" }))
+    fireEvent.click(screen.getByRole("button", { name: /split options/i }))
     fireEvent.click(
       await screen.findByRole("menuitem", { name: "Manage splits…" })
     )
@@ -455,6 +455,34 @@ describe("splits tab bar (task 9.3)", () => {
     await executor.execute("UPDATE threads SET unread_count = 0")
     await refreshThreadList()
     await waitFor(() => expect(count()).toBe("0"))
+  })
+
+  it("supports arrow, Home, and End keyboard navigation across tabs", async () => {
+    await seedMailbox()
+    await executor.execute(
+      "INSERT INTO settings (key, value) VALUES ($1, $2)",
+      [
+        "mail.splits",
+        JSON.stringify([
+          { id: "s-1", name: "Unread", query: "is:unread", position: 0 },
+          { id: "s-2", name: "Boss", query: "from:boss@work.com", position: 1 },
+        ]),
+      ]
+    )
+    render(<SplitsTabBar />)
+    const tabs = await screen.findAllByTestId("split-tab")
+    expect(tabs[0]?.getAttribute("tabindex")).toBe("0")
+    expect(tabs[1]?.getAttribute("tabindex")).toBe("-1")
+
+    tabs[0]!.focus()
+    fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" })
+    expect(document.activeElement).toBe(tabs[1])
+    fireEvent.keyDown(tabs[1]!, { key: "ArrowLeft" })
+    expect(document.activeElement).toBe(tabs[0])
+    fireEvent.keyDown(tabs[0]!, { key: "End" })
+    expect(document.activeElement).toBe(tabs[1])
+    fireEvent.keyDown(tabs[1]!, { key: "Home" })
+    expect(document.activeElement).toBe(tabs[0])
   })
 
   // -- helpers reusing the real flows --

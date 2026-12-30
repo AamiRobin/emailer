@@ -31,8 +31,10 @@ function sqliteExecutor(db: DatabaseSync) {
     async select<T>(sql: string): Promise<T[]> {
       return db.prepare(sql).all() as T[]
     },
-    async execute(sql: string) {
-      const info = db.prepare(sql).run()
+    async execute(sql: string, params: unknown[] = []) {
+      const info = db
+        .prepare(sql.replace(/\$\d+/g, "?"))
+        .run(...(params as (string | number | bigint | Uint8Array | null)[]))
       return { rowsAffected: Number(info.changes) }
     },
   }
@@ -161,11 +163,57 @@ describe("backup snapshot strip (task 1.2, design D4)", () => {
     snapshot.close()
   })
 
-  it("strip statements cover exactly the three sealed columns", () => {
+  it("strips secret settings rows and AI apiKeySealed fields from the snapshot", async () => {
+    const snap = new DatabaseSync(snapshotPath)
+    const now = Math.floor(Date.now() / 1000)
+    snap
+      .prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)")
+      .run("mail.malwareLookupApiKey", '"vt-legacy-plaintext-key"', now)
+    snap
+      .prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)")
+      .run("mail.pgp.privateKeys:acc-1", '[{"armored":"secret-pgp-armored-key"}]', now)
+    snap
+      .prepare("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)")
+      .run(
+        "ai.config",
+        JSON.stringify({
+          providers: [
+            { id: "openai", model: "gpt-4o", apiKeySealed: "v1.sealed-ai-key" },
+          ],
+        }),
+        now
+      )
+    await stripSnapshotDatabase(sqliteExecutor(snap))
+
+    const malware = snap
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .get("mail.malwareLookupApiKey")
+    const pgp = snap
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .get("mail.pgp.privateKeys:acc-1")
+    const ai = snap
+      .prepare("SELECT value FROM settings WHERE key = ?")
+      .get("ai.config") as { value: string } | undefined
+    expect(malware).toBeUndefined()
+    expect(pgp).toBeUndefined()
+    expect(ai).toBeDefined()
+    expect(ai?.value).not.toContain("apiKeySealed")
+    expect(ai?.value).not.toContain("v1.sealed-ai-key")
+    expect(ai?.value).toContain("gpt-4o")
+    snap.close()
+
+    const raw = readFileSync(snapshotPath)
+    expect(raw.includes(Buffer.from("vt-legacy-plaintext-key", "utf8"))).toBe(false)
+    expect(raw.includes(Buffer.from("secret-pgp-armored-key", "utf8"))).toBe(false)
+    expect(raw.includes(Buffer.from("v1.sealed-ai-key", "utf8"))).toBe(false)
+  })
+
+  it("strip statements cover the sealed columns and secret settings rows", () => {
     expect(SNAPSHOT_STRIP_STATEMENTS).toEqual([
       "UPDATE accounts SET credentials_json = NULL",
       "UPDATE calendar_sources SET config_json = ''",
       "UPDATE carddav_books SET credentials_json = ''",
+      "DELETE FROM settings WHERE key = 'mail.malwareLookupApiKey' OR key LIKE 'mail.pgp.privateKeys:%'",
     ])
   })
 })

@@ -134,6 +134,33 @@ export interface GraphProfile {
   userPrincipalName?: string
 }
 
+/**
+ * Graph dateTimeTimeZone (`scheduledStartDateTime` etc.). dateTime has no
+ * offset suffix; timeZone names the zone (e.g. "UTC", "Pacific Standard
+ * Time", or an IANA identifier).
+ */
+export interface GraphDateTimeTimeZone {
+  dateTime?: string
+  timeZone?: string
+}
+
+/** Automatic replies subset of /me/mailboxSettings. Enum casing varies by
+ * tenant ("Scheduled" vs "scheduled"), so values are normalized by the
+ * provider rather than trusted to a strict union. */
+export interface GraphAutomaticRepliesSetting {
+  status?: string
+  externalAudience?: string
+  scheduledStartDateTime?: GraphDateTimeTimeZone | null
+  scheduledEndDateTime?: GraphDateTimeTimeZone | null
+  internalReplyMessage?: string
+  externalReplyMessage?: string
+}
+
+export interface GraphMailboxSettings {
+  automaticRepliesSetting?: GraphAutomaticRepliesSetting
+  timeZone?: string
+}
+
 /** Typed non-auth API failure: HTTP status plus Graph's verbatim message. */
 export class GraphApiError extends Error {
   readonly status: number
@@ -239,6 +266,12 @@ export interface GraphClient {
     attachmentId: string
   ): Promise<Uint8Array>
   getProfile(): Promise<GraphProfile>
+  /** Read /me/mailboxSettings (automatic replies, mailbox time zone). */
+  getMailboxSettings(): Promise<GraphMailboxSettings>
+  /** PATCH /me/mailboxSettings (requires MailboxSettings.ReadWrite). */
+  updateMailboxSettings(
+    settings: Partial<GraphMailboxSettings>
+  ): Promise<GraphMailboxSettings>
 }
 
 export function createGraphClient(deps: GraphClientDeps): GraphClient {
@@ -538,6 +571,20 @@ export function createGraphClient(deps: GraphClientDeps): GraphClient {
       return requestJson<GraphProfile>(
         "GET",
         "me?$select=id,displayName,mail,userPrincipalName"
+      )
+    },
+
+    async getMailboxSettings(): Promise<GraphMailboxSettings> {
+      return requestJson<GraphMailboxSettings>("GET", "me/mailboxSettings")
+    },
+
+    async updateMailboxSettings(
+      settings: Partial<GraphMailboxSettings>
+    ): Promise<GraphMailboxSettings> {
+      return requestJson<GraphMailboxSettings>(
+        "PATCH",
+        "me/mailboxSettings",
+        { json: settings }
       )
     },
   }

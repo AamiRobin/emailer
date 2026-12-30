@@ -8,9 +8,25 @@ import {
   useSyncExternalStore,
 } from "react"
 
+import { openUrl as openInBrowser } from "@tauri-apps/plugin-opener"
+
+import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { cn } from "@/lib/utils"
 import { sanitizeEmailHtml } from "@/services/renderer/sanitize"
-
+import {
+  classifyEmailLink,
+  previewLinkDestination,
+  type ClassifiedEmailLink,
+} from "@/services/renderer/links"
+import { FIND_SCRIPT, LINK_SCRIPT, RESIZE_SCRIPT } from "./frame-scripts"
 import {
   EMAILER_FIND_ACTIVE_ATTR,
   EMAILER_FIND_OPEN_TYPE,
@@ -19,10 +35,6 @@ import {
   isFindFrameRequest,
   isFindFrameState,
 } from "./find-session"
-import {
-  emailFindController,
-  findControllerParams,
-} from "./find-frame-controller"
 
 /**
  * Sandboxed email body frame (task 7.2, design D7).
@@ -37,9 +49,13 @@ import {
  *   origin. Content scripts can postMessage outward (the only channel we
  *   listen to, validated against `event.source === contentWindow`) but
  *   cannot touch host DOM, storage, cookies, or the parent window.
- * - `allow-popups allow-popups-to-escape-sandbox` lets sanitized
- *   target="_blank" links open as real top-level windows; the opener plugin
- *   (src-tauri lib.rs) routes http(s) to the OS browser — task 7.4.
+ * - `allow-popups allow-popups-to-escape-sandbox` keeps sanitized
+ *   target="_blank" anchors workable if the injected link controller ever
+ *   fails to load. The controller intercepts clicks in the frame and
+ *   reports them to the shell (frame-scripts/link.js): the shell cleans
+ *   tracking parameters, warns on deceptive destinations and opens safe
+ *   links via the OS opener — the user never navigates the host webview
+ *   from email content.
  * Email content styles inside the frame are the ui-guide's documented
  * style-isolation exception (c). Token *values* are read from the host
  * document whenever the frame document is built — on content changes AND
@@ -50,13 +66,17 @@ import {
  * the shell cannot mirror this document (opaque origin), so the injected
  * controller highlights matches, reports counts and navigates on command
  * over the same postMessage channel. Search is purely local DOM work: no
- * fetch, no image unblocking, no network of any kind. The controller is
- * serialized into the document (see its doc comment) and is exercised
- * directly by the tests — jsdom does not run srcdoc scripts.
+ * fetch, no image unblocking, no network of any kind. The frame scripts
+ * are raw files imported verbatim (frame-scripts/) so their CSP hashes
+ * stay byte-identical across dev and production builds; tests execute
+ * the exact strings in jsdom (jsdom does not run srcdoc scripts).
  */
 
 /** postMessage contract: { type: EMAILER_RESIZE_MESSAGE_TYPE, height: px }. */
 export const EMAILER_RESIZE_MESSAGE_TYPE = "emailer-resize"
+
+/** postMessage contract: { type: EMAILER_LINK_MESSAGE_TYPE, kind, href, text }. */
+export const EMAILER_LINK_MESSAGE_TYPE = "emailer-link"
 
 /** Height floor so empty/loading bodies never collapse to zero. */
 export const MIN_EMAIL_FRAME_HEIGHT = 120
@@ -74,48 +94,8 @@ const SANDBOX = "allow-scripts allow-popups allow-popups-to-escape-sandbox"
 /** Highlight styling for find marks: neutral yellow for matches, orange
  * for the active one (works on light and dark backgrounds alike). */
 const FIND_MARK_CSS =
-  `mark[${EMAILER_FIND_MARK_ATTR}] { background-color: rgba(250, 204, 21, 0.5); color: inherit; }` +
-  `mark[${EMAILER_FIND_MARK_ATTR}][${EMAILER_FIND_ACTIVE_ATTR}] { background-color: #fb923c; color: #ffffff; }`
-
-/**
- * Injected at the end of <body>. Reports the frame document's height to the
- * parent whenever it changes (ResizeObserver on <html>/<body>, plus load
- * events as a fallback), deduplicated so idle content stays quiet.
- * postMessage target must be "*" — the frame's origin is opaque, so no
- * specific targetOrigin can be matched; the parent instead validates
- * event.source, and the payload is a single non-sensitive number.
- */
-const RESIZE_SCRIPT = `
-(function () {
-  var last = -1
-  function send() {
-    var height = Math.max(
-      document.documentElement.scrollHeight || 0,
-      document.body ? document.body.scrollHeight : 0
-    )
-    if (height !== last && window.parent !== window) {
-      last = height
-      window.parent.postMessage(
-        { type: ${JSON.stringify(EMAILER_RESIZE_MESSAGE_TYPE)}, height: height },
-        "*"
-      )
-    }
-  }
-  if (typeof ResizeObserver !== "undefined") {
-    var observer = new ResizeObserver(send)
-    observer.observe(document.documentElement)
-    if (document.body) observer.observe(document.body)
-  }
-  window.addEventListener("load", send)
-  document.addEventListener("DOMContentLoaded", send)
-  send()
-})()
-`
-
-/** Serialized controller invocation — the frame's find machinery. */
-const FIND_SCRIPT = `(${emailFindController.toString()})(${JSON.stringify(
-  findControllerParams()
-)});`
+  `mark[${EMAILER_FIND_MARK_ATTR}] { background-color: rgba(250, 204, 21, 0.5); color: #111827; }` +
+  `mark[${EMAILER_FIND_MARK_ATTR}][${EMAILER_FIND_ACTIVE_ATTR}] { background-color: #fb923c; color: #111827; }`
 
 function readHostToken(name: string): string {
   if (typeof window === "undefined") return ""
@@ -179,7 +159,13 @@ function buildFrameDocument(
     "body { color: var(--foreground); font-family: ",
     fontFamily,
     "; font-size: 14px; line-height: 1.6; overflow-wrap: break-word; }",
+    "blockquote { margin: 0.75em 0; padding: 0.1em 0 0.1em 0.85em; border-left: 2px solid ",
+    isDark ? "rgba(255,255,255,0.18)" : "rgba(0,0,0,0.15)",
+    "; opacity: 0.85; }",
     "img { max-width: 100%; height: auto; }",
+    html.includes("data-original-src")
+      ? "img[data-original-src] { display: none; }"
+      : "",
     // Marker emitted by renderPlainTextAsHtml (services/renderer/plain-text).
     "[data-emailer-plaintext] { white-space: pre-wrap; }",
     FIND_MARK_CSS,
@@ -188,7 +174,9 @@ function buildFrameDocument(
     "<script>",
     RESIZE_SCRIPT,
     "</script>",
-    monospace ? "" : `<script>${FIND_SCRIPT}</script>`,
+    monospace
+      ? ""
+      : `<script>${FIND_SCRIPT}</script><script>${LINK_SCRIPT}</script>`,
     "</body></html>",
   ].join("")
 }
@@ -204,6 +192,11 @@ function isResizeMessage(data: unknown): data is { height: number } {
 }
 
 export interface SafeEmailFrameProps {
+  /**
+   * Opens an external link (defaults to the Tauri opener plugin). Injectable
+   * for tests and alternate hosts.
+   */
+  openUrl?: (url: string) => void | Promise<void>
   /**
    * Email body HTML — already sanitized (e.g. `sanitizeEmailHtml(...)` from
    * services/renderer, with whatever image policy task 7.3 applied) or the
@@ -228,6 +221,7 @@ export function SafeEmailFrame({
   html,
   className,
   variant = "message",
+  openUrl,
 }: SafeEmailFrameProps) {
   // Key the content component by html: a body change remounts the frame, so
   // height restarts at the floor and the freshly loaded document reports its
@@ -239,17 +233,52 @@ export function SafeEmailFrame({
       html={html}
       className={className}
       variant={variant}
+      openUrl={openUrl}
     />
   )
+}
+
+/** Default external-link opener: the Tauri opener plugin (the opener
+ * capability already grants http/https/mailto/tel). */
+async function defaultOpenUrl(url: string): Promise<void> {
+  await openInBrowser(url)
+}
+
+interface LinkFrameMessage {
+  kind: "click" | "hover" | "leave"
+  href: string
+  text: string
+}
+
+function isLinkMessage(data: unknown): data is LinkFrameMessage {
+  if (typeof data !== "object" || data === null) return false
+  const message = data as Record<string, unknown>
+  return (
+    message.type === EMAILER_LINK_MESSAGE_TYPE &&
+    (message.kind === "click" ||
+      message.kind === "hover" ||
+      message.kind === "leave") &&
+    typeof message.href === "string" &&
+    typeof message.text === "string"
+  )
+}
+
+interface PendingLink extends ClassifiedEmailLink {
+  text: string
 }
 
 function FrameContent({
   html,
   className,
   variant,
+  openUrl,
 }: SafeEmailFrameProps & { variant: "message" | "source" }) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const [height, setHeight] = useState(MIN_EMAIL_FRAME_HEIGHT)
+  const [hoverDestination, setHoverDestination] = useState<string | null>(
+    null
+  )
+  const [pendingLink, setPendingLink] = useState<PendingLink | null>(null)
   // The host theme is a memo input: a light/dark flip rebuilds srcDoc so
   // the injected token values (text/background colors) never go stale.
   const isDark = useIsDarkTheme()
@@ -259,6 +288,9 @@ function FrameContent({
   const monospace = variant === "source"
   const findEnabled = variant === "message" && session !== null
   const findSessionRef = useRef(session)
+  useEffect(() => {
+    findSessionRef.current = session
+  }, [session])
   const frameIdRef = useRef<string | null>(null)
 
   const srcDoc = useMemo(
@@ -315,6 +347,28 @@ function FrameContent({
         )
         return
       }
+      if (isLinkMessage(event.data)) {
+        const { kind, href, text } = event.data
+        if (kind === "hover") {
+          setHoverDestination(previewLinkDestination(href))
+          return
+        }
+        if (kind === "leave") {
+          setHoverDestination(null)
+          return
+        }
+        setHoverDestination(null)
+        const classified = classifyEmailLink(href, text)
+        if (classified.warning === null) {
+          const opener = openUrl ?? defaultOpenUrl
+          void Promise.resolve(opener(classified.href)).catch((error) => {
+            console.warn("[safe-email-frame] failed to open link", error)
+          })
+        } else {
+          setPendingLink({ ...classified, text })
+        }
+        return
+      }
       // Find traffic (task 1.1): reports aggregate into the session, key
       // requests reach the reading pane's open/escape hooks.
       if (!findSessionRef.current) return
@@ -333,16 +387,99 @@ function FrameContent({
     }
     window.addEventListener("message", onMessage)
     return () => window.removeEventListener("message", onMessage)
-  }, [])
+  }, [openUrl])
 
+  function openPendingLink(): void {
+    if (!pendingLink || pendingLink.warning === "unsupported") {
+      setPendingLink(null)
+      return
+    }
+    const href = pendingLink.href
+    setPendingLink(null)
+    const opener = openUrl ?? defaultOpenUrl
+    void Promise.resolve(opener(href)).catch((error) => {
+      console.warn("[safe-email-frame] failed to open link", error)
+    })
+  }
+
+  const pendingWarning = pendingLink?.warning ?? null
   return (
-    <iframe
-      ref={frameRef}
-      title="Email content"
-      sandbox={SANDBOX}
-      srcDoc={srcDoc}
-      style={{ height }}
-      className={cn("block w-full border-0 bg-transparent", className)}
-    />
+    <div className="relative w-full">
+      <iframe
+        ref={frameRef}
+        title="Email content"
+        sandbox={SANDBOX}
+        srcDoc={srcDoc}
+        style={{ height }}
+        className={cn("block w-full border-0 bg-transparent", className)}
+      />
+      {hoverDestination !== null && (
+        <div
+          data-testid="link-destination"
+          title={hoverDestination}
+          className="pointer-events-none absolute bottom-1.5 left-2 max-w-[calc(100%-1rem)] truncate rounded-md border bg-popover px-2 py-0.5 text-xs text-popover-foreground shadow-sm"
+        >
+          {hoverDestination}
+        </div>
+      )}
+      <Dialog
+        open={pendingLink !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingLink(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {pendingWarning === "unsupported"
+                ? "Link blocked"
+                : pendingWarning === "mismatch"
+                  ? "This link goes somewhere else"
+                  : pendingWarning === "punycode"
+                    ? "Check this international address"
+                    : "Check this link before opening"}
+            </DialogTitle>
+            <DialogDescription>
+              {pendingWarning === "unsupported"
+                ? "This link uses an address Emailer can't open safely."
+                : pendingWarning === "mismatch"
+                  ? "The link text names a different site than the address it actually opens."
+                  : pendingWarning === "punycode"
+                    ? "This site name uses international characters, shown here in ASCII. Verify it before continuing."
+                    : "The address contains sign-in details before the site name. Emailer removed them from the destination shown below."}
+            </DialogDescription>
+          </DialogHeader>
+          {pendingLink && (
+            <div className="grid gap-2 rounded-lg border bg-muted/40 p-3 text-xs">
+              <div className="grid gap-0.5">
+                <span className="text-muted-foreground">Link text</span>
+                <span className="break-words text-foreground">
+                  {pendingLink.text.trim() || pendingLink.href}
+                </span>
+              </div>
+              <div className="grid gap-0.5">
+                <span className="text-muted-foreground">Destination</span>
+                <span
+                  data-testid="link-confirm-destination"
+                  className="break-all font-mono text-foreground"
+                >
+                  {pendingLink.display}
+                </span>
+              </div>
+            </div>
+          )}
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPendingLink(null)}>
+              Cancel
+            </Button>
+            {pendingWarning !== "unsupported" && (
+              <Button data-testid="link-confirm-open" onClick={openPendingLink}>
+                Open link
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
   )
 }

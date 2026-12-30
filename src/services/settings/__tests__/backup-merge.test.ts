@@ -238,6 +238,27 @@ describe("mergeSnapshotInto (task 5.3)", () => {
     ])
   })
 
+  it("never imports secret settings keys and strips AI apiKeySealed", async () => {
+    await snapshot.execute(
+      `INSERT INTO settings (key, value, updated_at) VALUES
+         ('mail.malwareLookupApiKey', '"vt-secret"', 1700000000),
+         ('mail.pgp.privateKeys:snap-acc', '[{"armored":"secret"}]', 1700000000),
+         ('ai.config', '{"providers":[{"id":"openai","model":"gpt-4o","apiKeySealed":"v1.sealed"}]}', 1700000000)`
+    )
+
+    const summary = await mergeSnapshotInto(live, snapshot)
+    expect(summary.settingsAdded).toBe(1)
+
+    const rows = await live.select<{ key: string; value: string }>(
+      "SELECT key, value FROM settings ORDER BY key"
+    )
+    expect(rows).toHaveLength(1)
+    expect(rows[0].key).toBe("ai.config")
+    expect(rows[0].value).not.toContain("apiKeySealed")
+    expect(rows[0].value).not.toContain("v1.sealed")
+    expect(rows[0].value).toContain("gpt-4o")
+  })
+
   it("skips snapshot rows whose natural key already exists locally", async () => {
     await live.execute(
       "INSERT INTO accounts (id, type, email) VALUES ('live-acc', 'gmail', 'shared@example.com')"

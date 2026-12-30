@@ -147,8 +147,10 @@ export function ScheduleSendMenu({
           render={
             <Button
               variant="outline"
+              size="icon"
               disabled={disabled}
               aria-label="Schedule send"
+              className="disabled:border-border/70 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
             >
               <Clock aria-hidden />
             </Button>

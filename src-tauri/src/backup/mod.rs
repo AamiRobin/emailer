@@ -62,6 +62,7 @@ use flate2::Compression;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_fs::FsExt;
 
 /// The manifest's own entry name inside the archive.
 pub const MANIFEST_ENTRY: &str = "manifest.json";
@@ -236,35 +237,99 @@ impl BackupError {
 
 // ---------- The commands ----------
 
+/// Hard decompression caps to prevent gzip/tar bomb DoS on untrusted
+/// archive files (1 MiB manifest, 10 GiB single entry).
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_ENTRY_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+const MAX_TRAILING_BYTES: u64 = 1024 * 1024;
+
 /// Write the tar+gz archive (task 5.1). `manifest_json` is the frontend's
 /// manifest WITHOUT checksums — this command fills `entries` from the
 /// bytes it actually archives, so the recorded checksums can never drift
 /// from the payload. See the module comment for the atomicity contract.
 #[tauri::command]
-pub async fn export_backup(
+pub async fn export_backup<R: Runtime>(
+    app: AppHandle<R>,
     snapshot_path: String,
     manifest_json: String,
     dest_path: String,
 ) -> Result<ExportedBackup, BackupError> {
+    let dest_resolved = resolve_path_for_scope(Path::new(&dest_path))?;
+    if !app.fs_scope().is_allowed(&dest_resolved) {
+        return Err(BackupError::io("destination path is outside allowed scope".to_string()));
+    }
+    let snapshot_resolved = resolve_path_for_scope(Path::new(&snapshot_path))?;
+    let snapshot_in_app_dir = is_inside_app_dirs(&app, &snapshot_resolved);
+    if !snapshot_in_app_dir && !app.fs_scope().is_allowed(&snapshot_resolved) {
+        return Err(BackupError::io("snapshot path is outside allowed scope".to_string()));
+    }
     // Whole-file hashing + gzip of a mailbox-sized snapshot: Tauri runs
     // non-async commands on the main thread, and that work must not freeze
     // the window (the repo's own spawn_blocking convention, same as the
     // embeddings/voice commands).
     tokio::task::spawn_blocking(move || {
-        export_backup_sync(snapshot_path, manifest_json, dest_path)
+        export_backup_sync(snapshot_resolved, manifest_json, dest_resolved)
     })
     .await
     .map_err(|error| BackupError::io(format!("export task failed: {error}")))?
 }
 
-fn export_backup_sync(
-    snapshot_path: String,
-    manifest_json: String,
-    dest_path: String,
-) -> Result<ExportedBackup, BackupError> {
-    let snapshot = PathBuf::from(&snapshot_path);
-    let dest = PathBuf::from(&dest_path);
+fn resolve_path_for_scope(path: &Path) -> Result<PathBuf, BackupError> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(BackupError::io("symlinks are not permitted".to_string()));
+        }
+        return fs::canonicalize(path)
+            .map_err(|error| BackupError::io(format!("path unavailable: {error}")));
+    }
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(BackupError::io("path must not contain '..'".to_string()));
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = path;
+    while fs::symlink_metadata(cursor).is_err() {
+        let Some(name) = cursor.file_name() else {
+            return Err(BackupError::io("path has no existing ancestor".to_string()));
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return Err(BackupError::io("path has no existing ancestor".to_string()));
+        };
+        cursor = parent;
+    }
+    if fs::symlink_metadata(cursor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(BackupError::io("symlink ancestor is not permitted".to_string()));
+    }
+    let mut resolved = fs::canonicalize(cursor)
+        .map_err(|error| BackupError::io(format!("path unavailable: {error}")))?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
+}
 
+fn is_inside_app_dirs<R: Runtime>(app: &AppHandle<R>, canon: &Path) -> bool {
+    for dir in [app.path().app_data_dir(), app.path().app_config_dir()]
+        .into_iter()
+        .flatten()
+    {
+        if let Ok(canon_dir) = fs::canonicalize(dir) {
+            if canon.starts_with(&canon_dir) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn export_backup_sync(
+    snapshot: PathBuf,
+    manifest_json: String,
+    dest: PathBuf,
+) -> Result<ExportedBackup, BackupError> {
     let mut manifest: BackupManifest = serde_json::from_str(&manifest_json)
         .map_err(|error| BackupError::bad_manifest(format!("manifest_json: {error}")))?;
 
@@ -328,17 +393,24 @@ fn export_backup_sync(
 /// anything. Typed errors on any mismatch; the caller has not touched
 /// live data when one fires.
 #[tauri::command]
-pub async fn verify_backup_archive(
+pub async fn verify_backup_archive<R: Runtime>(
+    app: AppHandle<R>,
     archive_path: String,
 ) -> Result<VerifiedBackup, BackupError> {
+    let archive_resolved = resolve_path_for_scope(Path::new(&archive_path))?;
+    if !app.fs_scope().is_allowed(&archive_resolved)
+        && !is_inside_app_dirs(&app, &archive_resolved)
+    {
+        return Err(BackupError::io("archive path is outside allowed scope".to_string()));
+    }
     // Full-archive checksum pass — off the main thread (see export_backup).
-    tokio::task::spawn_blocking(move || verify_backup_archive_sync(archive_path))
+    tokio::task::spawn_blocking(move || verify_backup_archive_sync(archive_resolved))
         .await
         .map_err(|error| BackupError::io(format!("verify task failed: {error}")))?
 }
 
-fn verify_backup_archive_sync(archive_path: String) -> Result<VerifiedBackup, BackupError> {
-    let (manifest, bytes) = read_archive(Path::new(&archive_path), None)?;
+fn verify_backup_archive_sync(archive_path: PathBuf) -> Result<VerifiedBackup, BackupError> {
+    let (manifest, bytes) = read_archive(&archive_path, None)?;
     Ok(VerifiedBackup { manifest, bytes })
 }
 
@@ -347,29 +419,41 @@ fn verify_backup_archive_sync(archive_path: String) -> Result<VerifiedBackup, Ba
 /// after every checksum matched; a failure leaves no `db.snapshot` and no
 /// `.part` residue behind.
 #[tauri::command]
-pub async fn extract_backup_snapshot(
+pub async fn extract_backup_snapshot<R: Runtime>(
+    app: AppHandle<R>,
     archive_path: String,
     dest_dir: String,
 ) -> Result<ExtractedBackup, BackupError> {
+    let archive_resolved = resolve_path_for_scope(Path::new(&archive_path))?;
+    if !app.fs_scope().is_allowed(&archive_resolved)
+        && !is_inside_app_dirs(&app, &archive_resolved)
+    {
+        return Err(BackupError::io("archive path is outside allowed scope".to_string()));
+    }
+    let dest_resolved = resolve_path_for_scope(Path::new(&dest_dir))?;
+    if !app.fs_scope().is_allowed(&dest_resolved)
+        && !is_inside_app_dirs(&app, &dest_resolved)
+    {
+        return Err(BackupError::io("destination directory is outside allowed scope".to_string()));
+    }
     // Same main-thread rule as export/verify: the whole archive streams
     // through gunzip + SHA-256 here.
     tokio::task::spawn_blocking(move || {
-        extract_backup_snapshot_sync(archive_path, dest_dir)
+        extract_backup_snapshot_sync(archive_resolved, dest_resolved)
     })
     .await
     .map_err(|error| BackupError::io(format!("extract task failed: {error}")))?
 }
 
 fn extract_backup_snapshot_sync(
-    archive_path: String,
-    dest_dir: String,
+    archive_path: PathBuf,
+    dest_dir: PathBuf,
 ) -> Result<ExtractedBackup, BackupError> {
-    let dest_dir = PathBuf::from(&dest_dir);
     fs::create_dir_all(&dest_dir)
         .map_err(|error| BackupError::from_io(&error, "create scratch dir"))?;
     let snapshot_path = dest_dir.join(SNAPSHOT_ENTRY);
     let part = part_path(&snapshot_path);
-    match read_archive(Path::new(&archive_path), Some(&part)) {
+    match read_archive(&archive_path, Some(&part)) {
         Ok((manifest, _bytes)) => {
             if let Err(error) = fs::rename(&part, &snapshot_path) {
                 let _ = fs::remove_file(&part);
@@ -397,11 +481,17 @@ pub fn replace_database_with_snapshot<R: Runtime>(
     app: AppHandle<R>,
     snapshot_path: String,
 ) -> Result<(), BackupError> {
+    let snap = resolve_path_for_scope(Path::new(&snapshot_path))?;
+    if !is_inside_app_dirs(&app, &snap) {
+        return Err(BackupError::io(
+            "snapshot path must be inside app directories".to_string(),
+        ));
+    }
     let config_dir = app
         .path()
         .app_config_dir()
         .map_err(|error| BackupError::io(format!("app config dir unavailable: {error}")))?;
-    swap_database_files(&config_dir, Path::new(&snapshot_path))
+    swap_database_files(&config_dir, &snap)
 }
 
 /// Commit or roll back a replace-mode restore (task 5.3, spec "a failed
@@ -426,8 +516,40 @@ pub fn finalize_replaced_database<R: Runtime>(
 /// Write one finished archive: manifest.json (fixed, reproducible header)
 /// followed by the snapshot file. Returns once the gzip stream is flushed
 /// to disk.
+fn create_regular_file_exclusive(path: &Path, label: &str) -> Result<File, BackupError> {
+    if let Ok(meta) = fs::symlink_metadata(path) {
+        if !meta.is_file() {
+            return Err(BackupError::io(format!(
+                "refusing non-regular file target for {label}"
+            )));
+        }
+        fs::remove_file(path).map_err(|error| BackupError::from_io(&error, label))?;
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|error| BackupError::from_io(&error, label))
+}
+
 fn write_archive(part: &Path, manifest_bytes: &[u8], snapshot: &Path) -> Result<(), BackupError> {
-    let file = File::create(part).map_err(|error| BackupError::from_io(&error, "create archive"))?;
+    if !fs::symlink_metadata(snapshot).is_ok_and(|meta| meta.is_file()) {
+        return Err(BackupError::io(
+            "snapshot path is not a regular file".to_string(),
+        ));
+    }
+    let mut snapshot_file =
+        File::open(snapshot).map_err(|error| BackupError::from_io(&error, "open snapshot"))?;
+    if !snapshot_file
+        .metadata()
+        .map_err(|error| BackupError::from_io(&error, "stat snapshot"))?
+        .is_file()
+    {
+        return Err(BackupError::io(
+            "snapshot path is not a regular file".to_string(),
+        ));
+    }
+    let file = create_regular_file_exclusive(part, "create archive")?;
     let mut builder = tar::Builder::new(GzEncoder::new(file, Compression::default()));
 
     let mut header = tar::Header::new_gnu();
@@ -440,7 +562,7 @@ fn write_archive(part: &Path, manifest_bytes: &[u8], snapshot: &Path) -> Result<
         .map_err(|error| BackupError::from_io(&error, "append manifest"))?;
 
     builder
-        .append_path_with_name(snapshot, SNAPSHOT_ENTRY)
+        .append_file(SNAPSHOT_ENTRY, &mut snapshot_file)
         .map_err(|error| BackupError::from_io(&error, "append snapshot"))?;
 
     builder
@@ -485,8 +607,22 @@ fn read_archive(
     archive_path: &Path,
     snapshot_part: Option<&Path>,
 ) -> Result<(BackupManifest, u64), BackupError> {
+    if !fs::symlink_metadata(archive_path).is_ok_and(|meta| meta.is_file()) {
+        return Err(BackupError::io(
+            "archive path is not a regular file".to_string(),
+        ));
+    }
     let file =
         File::open(archive_path).map_err(|error| BackupError::from_io(&error, "open archive"))?;
+    if !file
+        .metadata()
+        .map_err(|error| BackupError::from_io(&error, "stat archive"))?
+        .is_file()
+    {
+        return Err(BackupError::io(
+            "archive path is not a regular file".to_string(),
+        ));
+    }
     let mut archive = tar::Archive::new(GzDecoder::new(file));
 
     let mut manifest: Option<BackupManifest> = None;
@@ -511,14 +647,23 @@ fn read_archive(
                 "unexpected entry name {name:?}"
             )));
         }
+        if !entry.header().entry_type().is_file() {
+            return Err(BackupError::corrupt(format!(
+                "unexpected non-file entry {name:?}"
+            )));
+        }
         if name == MANIFEST_ENTRY {
             if manifest.is_some() {
                 return Err(BackupError::corrupt("duplicate manifest.json".into()));
             }
             let mut json = String::new();
-            entry
+            let mut limited = (&mut entry).take(MAX_MANIFEST_BYTES + 1);
+            limited
                 .read_to_string(&mut json)
                 .map_err(|error| BackupError::corrupt(format!("unreadable manifest: {error}")))?;
+            if json.len() as u64 > MAX_MANIFEST_BYTES {
+                return Err(BackupError::corrupt("manifest.json exceeded size cap".into()));
+            }
             manifest = Some(serde_json::from_str(&json).map_err(|error| {
                 BackupError::bad_manifest(format!("manifest.json is not a valid manifest: {error}"))
             })?);
@@ -530,10 +675,9 @@ fn read_archive(
         // io::sink stands in when no extraction is wanted, so both paths
         // share one hashing loop.
         let sink: Box<dyn Write> = match snapshot_part {
-            Some(part) if name == SNAPSHOT_ENTRY => Box::new(
-                File::create(part)
-                    .map_err(|error| BackupError::from_io(&error, "create snapshot part file"))?,
-            ),
+            Some(part) if name == SNAPSHOT_ENTRY => {
+                Box::new(create_regular_file_exclusive(part, "create snapshot part file")?)
+            }
             _ => Box::new(io::sink()),
         };
         let mut hashing = HashingSink {
@@ -541,8 +685,11 @@ fn read_archive(
             hasher: Sha256::new(),
             bytes: 0,
         };
-        io::copy(&mut entry, &mut hashing)
+        let copied = io::copy(&mut (&mut entry).take(MAX_ENTRY_BYTES + 1), &mut hashing)
             .map_err(|error| BackupError::corrupt(format!("entry {name:?} is truncated: {error}")))?;
+        if copied > MAX_ENTRY_BYTES {
+            return Err(BackupError::corrupt(format!("entry {name:?} exceeded size cap")));
+        }
         hashing
             .inner
             .flush()
@@ -553,11 +700,19 @@ fn read_archive(
     }
 
     // A truncated gzip stream can still read as a clean end of the tar
-    // iteration — drain the decoder to EOF so flate2's footer check
-    // (CRC32 + length) always runs.
+    // iteration — drain the decoder to EOF (with a cap against gzip bombs)
+    // so flate2's footer check (CRC32 + length) always runs.
     let mut decoder = archive.into_inner();
-    io::copy(&mut decoder, &mut io::sink())
-        .map_err(|error| BackupError::corrupt(format!("truncated gzip stream: {error}")))?;
+    let trailing = io::copy(
+        &mut (&mut decoder).take(MAX_TRAILING_BYTES + 1),
+        &mut io::sink(),
+    )
+    .map_err(|error| BackupError::corrupt(format!("truncated gzip stream: {error}")))?;
+    if trailing > MAX_TRAILING_BYTES {
+        return Err(BackupError::corrupt(
+            "archive contains excessive trailing data".into(),
+        ));
+    }
 
     let manifest = manifest
         .ok_or_else(|| BackupError::bad_manifest("archive has no manifest.json".into()))?;
@@ -693,9 +848,9 @@ fn clear_aside(live_dir: &Path) -> Result<(), BackupError> {
 /// resolves `live_dir` from the app config dir). On any failure the
 /// pre-swap state is restored best-effort before the error returns.
 fn swap_database_files(live_dir: &Path, snapshot_path: &Path) -> Result<(), BackupError> {
-    if !snapshot_path.is_file() {
+    if !fs::symlink_metadata(snapshot_path).is_ok_and(|meta| meta.is_file()) {
         return Err(BackupError::io(format!(
-            "snapshot file {} does not exist",
+            "snapshot file {} does not exist or is not a regular file",
             snapshot_path.display()
         )));
     }
@@ -742,7 +897,21 @@ fn part_path(path: &Path) -> PathBuf {
 
 /// Streaming SHA-256 over a file: `(bytes, lowercase hex digest)`.
 fn sha256_hex_of_file(path: &Path) -> Result<(u64, String), BackupError> {
+    if !fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Err(BackupError::io(
+            "snapshot path is not a regular file".to_string(),
+        ));
+    }
     let mut file = File::open(path).map_err(|error| BackupError::from_io(&error, "open snapshot"))?;
+    if !file
+        .metadata()
+        .map_err(|error| BackupError::from_io(&error, "stat snapshot"))?
+        .is_file()
+    {
+        return Err(BackupError::io(
+            "snapshot path is not a regular file".to_string(),
+        ));
+    }
     let mut hasher = Sha256::new();
     let mut bytes: u64 = 0;
     let mut buffer = vec![0u8; 64 * 1024];
@@ -804,9 +973,9 @@ mod tests {
         });
         let dest = dir.join(format!("{name}.emailer-backup"));
         let result = export_backup_sync(
-            snapshot.to_string_lossy().into_owned(),
+            snapshot,
             serde_json::to_string(&manifest).unwrap(),
-            dest.to_string_lossy().into_owned(),
+            dest.clone(),
         )
         .expect("export succeeds");
         assert_eq!(result.snapshot_sha256, digest_of(payload));
@@ -845,9 +1014,9 @@ mod tests {
         let dir = temp_dir("export-missing");
         let dest = dir.join("out.emailer-backup");
         let error = export_backup_sync(
-            dir.join("absent.db").to_string_lossy().into_owned(),
+            dir.join("absent.db"),
             r#"{"version":1}"#.into(),
-            dest.to_string_lossy().into_owned(),
+            dest.clone(),
         )
         .unwrap_err();
         assert_eq!(error.kind, "io");
@@ -864,9 +1033,9 @@ mod tests {
         fs::write(&snapshot, b"payload").unwrap();
         let dest = dir.join("out.emailer-backup");
         let error = export_backup_sync(
-            snapshot.to_string_lossy().into_owned(),
+            snapshot,
             "not json".into(),
-            dest.to_string_lossy().into_owned(),
+            dest.clone(),
         )
         .unwrap_err();
         assert_eq!(error.kind, "bad_manifest");
@@ -923,7 +1092,7 @@ mod tests {
             }),
             Some(b"tampered-bytez"),
         );
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "checksum_mismatch");
         assert_eq!(error.entry.as_deref(), Some(SNAPSHOT_ENTRY));
         assert_eq!(
@@ -956,7 +1125,7 @@ mod tests {
             }),
             Some(b"tampered-bytes"),
         );
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "checksum_mismatch");
         assert_eq!(error.entry.as_deref(), Some(SNAPSHOT_ENTRY));
         assert_eq!(error.expected_sha256, None);
@@ -981,7 +1150,7 @@ mod tests {
             }),
             Some(b"honest-bytes"),
         );
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "checksum_mismatch");
         assert_eq!(error.entry.as_deref(), Some(SNAPSHOT_ENTRY));
         cleanup(&dir);
@@ -1003,7 +1172,7 @@ mod tests {
         builder.finish().unwrap();
         builder.into_inner().unwrap().finish().unwrap();
 
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "bad_manifest");
         cleanup(&dir);
     }
@@ -1017,13 +1186,13 @@ mod tests {
         // Truncated stream: the gzip footer is gone.
         let truncated = dir.join("truncated.emailer-backup");
         fs::write(&truncated, &bytes[..bytes.len() - 10]).unwrap();
-        let error = verify_backup_archive_sync(truncated.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(truncated).unwrap_err();
         assert_eq!(error.kind, "corrupt_archive");
 
         // Not an archive at all.
         let garbage = dir.join("garbage.emailer-backup");
         fs::write(&garbage, b"definitely not gzip").unwrap();
-        let error = verify_backup_archive_sync(garbage.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(garbage).unwrap_err();
         assert_eq!(error.kind, "corrupt_archive");
 
         // A flipped byte INSIDE the gzip payload breaks the CRC footer.
@@ -1032,7 +1201,7 @@ mod tests {
         flipped[last] ^= 0xff;
         let flipped_path = dir.join("flipped.emailer-backup");
         fs::write(&flipped_path, &flipped).unwrap();
-        let error = verify_backup_archive_sync(flipped_path.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(flipped_path).unwrap_err();
         assert!(
             matches!(error.kind.as_str(), "corrupt_archive" | "checksum_mismatch"),
             "flipped byte must fail, got {} ({})",
@@ -1041,12 +1210,7 @@ mod tests {
         );
 
         // Missing file is io, not corrupt.
-        let error = verify_backup_archive_sync(
-            dir.join("absent.emailer-backup")
-                .to_string_lossy()
-                .into_owned(),
-        )
-        .unwrap_err();
+        let error = verify_backup_archive_sync(dir.join("absent.emailer-backup")).unwrap_err();
         assert_eq!(error.kind, "io");
 
         cleanup(&dir);
@@ -1068,7 +1232,7 @@ mod tests {
             }),
             None,
         );
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "missing_entry");
         assert_eq!(error.entry.as_deref(), Some(SNAPSHOT_ENTRY));
         cleanup(&dir);
@@ -1115,7 +1279,7 @@ mod tests {
         builder.finish().unwrap();
         builder.into_inner().unwrap().finish().unwrap();
 
-        let error = verify_backup_archive_sync(archive.to_string_lossy().into_owned()).unwrap_err();
+        let error = verify_backup_archive_sync(archive).unwrap_err();
         assert_eq!(error.kind, "corrupt_archive");
         cleanup(&dir);
     }
@@ -1126,11 +1290,8 @@ mod tests {
         let payload = b"restorable-sqlite-bytes";
         let archive = export_fixture(&dir, "src", payload);
         let scratch = dir.join("scratch");
-        let result = extract_backup_snapshot_sync(
-            archive.to_string_lossy().into_owned(),
-            scratch.to_string_lossy().into_owned(),
-        )
-        .expect("extract succeeds");
+        let result = extract_backup_snapshot_sync(archive, scratch)
+            .expect("extract succeeds");
         let extracted = PathBuf::from(&result.snapshot_path);
         assert_eq!(
             extracted.file_name().unwrap().to_string_lossy(),
@@ -1144,11 +1305,7 @@ mod tests {
         let corrupt = dir.join("corrupt.emailer-backup");
         fs::write(&corrupt, b"not an archive").unwrap();
         let scratch2 = dir.join("scratch2");
-        let error = extract_backup_snapshot_sync(
-            corrupt.to_string_lossy().into_owned(),
-            scratch2.to_string_lossy().into_owned(),
-        )
-        .unwrap_err();
+        let error = extract_backup_snapshot_sync(corrupt, scratch2.clone()).unwrap_err();
         assert_eq!(error.kind, "corrupt_archive");
         let left: Vec<_> = fs::read_dir(&scratch2)
             .unwrap()

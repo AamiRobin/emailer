@@ -109,8 +109,7 @@ function TodoRow({
       </button>
       <span
         className={cn(
-          "flex shrink-0 items-center transition-opacity",
-          "opacity-0 group-hover/todo:opacity-100 focus-within:opacity-100"
+          "hidden shrink-0 items-center group-hover/todo:flex group-focus-within/todo:flex"
         )}
       >
         <Button

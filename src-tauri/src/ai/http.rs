@@ -106,11 +106,18 @@ pub(crate) fn parse_request_url(url: &str) -> Result<RequestUrl, AiError> {
         }
     };
 
-    let (authority, target) = match rest.find('/') {
-        Some(index) => (&rest[..index], &rest[index..]),
-        None => (rest, "/"),
+    let (authority, target) = match rest.find(['/', '?', '#']) {
+        Some(index) => {
+            let tail = match rest.as_bytes()[index] {
+                b'/' => rest[index..].to_string(),
+                b'?' => format!("/{}", &rest[index..]),
+                _ => "/".to_string(),
+            };
+            (&rest[..index], tail)
+        }
+        None => (rest, "/".to_string()),
     };
-    if authority.is_empty() {
+    if authority.is_empty() || authority.contains('@') {
         return Err(invalid());
     }
 
@@ -220,6 +227,30 @@ impl Conn {
 /// in the URL, and control characters in a header name/value, are
 /// refused before anything is sent. Reads the whole response with a
 /// cap of 8 MiB. Never logs, never embeds request bytes in errors.
+fn is_http_token(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
 pub(crate) async fn post_json(
     url: &str,
     extra_headers: &[(&str, &str)],
@@ -230,9 +261,9 @@ pub(crate) async fn post_json(
     // either is a request-splitting primitive and is refused before any
     // bytes are built or a socket opened.
     for (name, value) in extra_headers {
-        if !is_header_safe(name) || !is_header_safe(value) {
+        if !is_http_token(name) || !is_header_safe(value) {
             return Err(AiError::Config(
-                "AI provider request headers must not contain control characters".to_string(),
+                "AI provider request headers must use valid token names and contain no control characters".to_string(),
             ));
         }
     }

@@ -45,6 +45,8 @@ use std::sync::{Arc, Mutex};
 use candle_core::{Device, Tensor};
 use candle_transformers::models::bert::{BertModel, Config, DTYPE};
 use serde::Serialize;
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_fs::FsExt;
 use tokenizers::Tokenizer;
 
 /// Embedding dimensionality of BGE-small-en-v1.5 (migration v21's
@@ -129,7 +131,7 @@ impl EmbeddingEngine {
         let config_path = model_dir.join("config.json");
         let model_path = model_dir.join("model.safetensors");
         for path in [&tokenizer_path, &config_path, &model_path] {
-            if !path.is_file() {
+            if !std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file()) {
                 return Err(EmbeddingError::model_missing(format!(
                     "model file {} is not present — download the model first",
                     path.display()
@@ -300,7 +302,8 @@ fn engine_for(model_dir: &Path) -> Result<Arc<EmbeddingEngine>, EmbeddingError> 
 /// batch resolves without touching the model. Deterministic: identical
 /// inputs yield identical vectors (eval mode, CPU float math).
 #[tauri::command]
-pub async fn embed_texts(
+pub async fn embed_texts<R: Runtime>(
+    app: AppHandle<R>,
     model_dir: String,
     batch: Vec<String>,
 ) -> Result<Vec<Vec<f32>>, EmbeddingError> {
@@ -319,9 +322,44 @@ pub async fn embed_texts(
             "model_dir must name the downloaded model directory".into(),
         ));
     }
+    let dir = PathBuf::from(&model_dir);
+    let canon_dir = std::fs::canonicalize(&dir)
+        .map_err(|error| EmbeddingError::config(format!("model_dir unavailable: {error}")))?;
+    let in_app_data = app
+        .path()
+        .app_data_dir()
+        .ok()
+        .and_then(|d| std::fs::canonicalize(d).ok())
+        .is_some_and(|root| canon_dir.starts_with(root));
+    if !in_app_data && !app.fs_scope().is_allowed(&canon_dir) {
+        return Err(EmbeddingError::config(
+            "model_dir is outside allowed app storage".into(),
+        ));
+    }
+    embed_texts_inner(canon_dir, batch).await
+}
+
+async fn embed_texts_inner(
+    dir: PathBuf,
+    batch: Vec<String>,
+) -> Result<Vec<Vec<f32>>, EmbeddingError> {
+    if batch.is_empty() {
+        return Ok(Vec::new());
+    }
+    if batch.len() > MAX_BATCH {
+        return Err(EmbeddingError::config(format!(
+            "batch of {} exceeds the {} document cap — split it",
+            batch.len(),
+            MAX_BATCH
+        )));
+    }
+    if dir.as_os_str().to_string_lossy().trim().is_empty() {
+        return Err(EmbeddingError::config(
+            "model_dir must name the downloaded model directory".into(),
+        ));
+    }
     // Load + resolve the engine off the async runtime's IO threads, then
     // run the (multi-second-capable) forward pass as blocking work.
-    let dir = PathBuf::from(model_dir);
     let engine = tokio::task::spawn_blocking(move || engine_for(&dir))
         .await
         .map_err(|error| {
@@ -376,7 +414,7 @@ mod tests {
             .build()
             .unwrap();
         let vectors = runtime
-            .block_on(embed_texts("/nonexistent".into(), Vec::new()))
+            .block_on(embed_texts_inner("/nonexistent".into(), Vec::new()))
             .unwrap();
         assert!(vectors.is_empty());
     }
@@ -388,7 +426,7 @@ mod tests {
             .unwrap();
         let batch = vec!["text".into(); MAX_BATCH + 1];
         let error = runtime
-            .block_on(embed_texts("/nonexistent".into(), batch))
+            .block_on(embed_texts_inner("/nonexistent".into(), batch))
             .unwrap_err();
         assert_eq!(error.kind, "config");
     }
@@ -399,7 +437,7 @@ mod tests {
             .build()
             .unwrap();
         let error = runtime
-            .block_on(embed_texts("   ".into(), vec!["text".into()]))
+            .block_on(embed_texts_inner("   ".into(), vec!["text".into()]))
             .unwrap_err();
         assert_eq!(error.kind, "config");
     }
@@ -413,10 +451,8 @@ mod tests {
             .build()
             .unwrap();
         let error = runtime
-            .block_on(embed_texts(
-                std::env::temp_dir().join("emailer-absent-model").into_os_string()
-                    .to_string_lossy()
-                    .to_string(),
+            .block_on(embed_texts_inner(
+                std::env::temp_dir().join("emailer-absent-model"),
                 vec!["hello".into()],
             ))
             .unwrap_err();
@@ -492,7 +528,7 @@ mod tests {
             "invoice payment ".repeat(4000),
         ];
         let first = runtime
-            .block_on(embed_texts(dir.clone(), batch.clone()))
+            .block_on(embed_texts_inner(dir.clone().into(), batch.clone()))
             .unwrap();
         assert_eq!(first.len(), batch.len());
         for vector in &first {
@@ -501,7 +537,7 @@ mod tests {
             assert!((norm - 1.0).abs() < 1e-4, "unit norm, got {norm}");
         }
         // Determinism: the same batch again yields identical vectors.
-        let second = runtime.block_on(embed_texts(dir, batch)).unwrap();
+        let second = runtime.block_on(embed_texts_inner(dir.into(), batch)).unwrap();
         assert_eq!(first, second);
         // Meaning-based similarity: the two deposit sentences rank above
         // the unrelated sales sentence against the venue query.

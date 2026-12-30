@@ -11,6 +11,11 @@ describe("parseSearchQuery", () => {
         to: [],
         subject: [],
         labels: [],
+        filename: [],
+        inScopes: [],
+        newerThan: [],
+        olderThan: [],
+        messageIds: [],
         hasAttachment: false,
         isUnread: false,
         isStarred: false,
@@ -27,6 +32,11 @@ describe("parseSearchQuery", () => {
         negatedTo: [],
         negatedSubject: [],
         negatedLabels: [],
+        negatedFilename: [],
+        negatedInScopes: [],
+        negatedNewerThan: [],
+        negatedOlderThan: [],
+        negatedMessageIds: [],
         negatedFreeText: [],
         negatedFlags: {
           hasAttachment: false,
@@ -152,6 +162,11 @@ describe("parseSearchQuery", () => {
       to: [],
       subject: [],
       labels: [],
+      filename: [],
+      inScopes: [],
+      newerThan: [],
+      olderThan: [],
+      messageIds: [],
       hasAttachment: false,
       isUnread: false,
       isStarred: false,
@@ -168,6 +183,11 @@ describe("parseSearchQuery", () => {
       negatedTo: [],
       negatedSubject: [],
       negatedLabels: [],
+      negatedFilename: [],
+      negatedInScopes: [],
+      negatedNewerThan: [],
+      negatedOlderThan: [],
+      negatedMessageIds: [],
       negatedFreeText: [],
       negatedFlags: { hasAttachment: false, isUnread: false, isStarred: false },
     })
@@ -308,6 +328,41 @@ describe("parseSearchQuery", () => {
     })
   })
 
+  it("parses filename:, in:, relative age and message-id operators", () => {
+    const parsed = parseSearchQuery(
+      'filename:"Q3 report.pdf" in:Inbox in:Travel -in:trash ' +
+        "newer_than:7d older_than:2m -newer_than:1y -older_than:30d " +
+        "rfc822msgid:<abc@example.com> -rfc822msgid:def@example.com"
+    )
+    expect(parsed.filename).toEqual(["Q3 report.pdf"])
+    expect(parsed.inScopes).toEqual(["inbox", "travel"])
+    expect(parsed.negatedInScopes).toEqual(["trash"])
+    expect(parsed.newerThan).toEqual([{ count: 7, unit: "d" }])
+    expect(parsed.olderThan).toEqual([{ count: 2, unit: "m" }])
+    expect(parsed.negatedNewerThan).toEqual([{ count: 1, unit: "y" }])
+    expect(parsed.negatedOlderThan).toEqual([{ count: 30, unit: "d" }])
+    expect(parsed.messageIds).toEqual(["abc@example.com"])
+    expect(parsed.negatedMessageIds).toEqual(["def@example.com"])
+    expect(usesOperators(parsed)).toBe(true)
+    expect(isEmptyQuery(parsed)).toBe(false)
+  })
+
+  it("degrades invalid relative ages and empty message ids to free text", () => {
+    const parsed = parseSearchQuery(
+      "newer_than:0d older_than:soon rfc822msgid:<> -newer_than:2w"
+    )
+    expect(parsed.newerThan).toEqual([])
+    expect(parsed.olderThan).toEqual([])
+    expect(parsed.messageIds).toEqual([])
+    expect(parsed.negatedNewerThan).toEqual([])
+    expect(parsed.freeText).toEqual([
+      "newer_than:0d",
+      "older_than:soon",
+      "rfc822msgid:<>",
+    ])
+    expect(parsed.negatedFreeText).toEqual(["newer_than:2w"])
+  })
+
   it("parses a fully mixed query", () => {
     expect(
       parseSearchQuery(
@@ -319,6 +374,11 @@ describe("parseSearchQuery", () => {
       to: ["bob"],
       subject: ["report"],
       labels: ["Finance/receipts"],
+      filename: [],
+      inScopes: [],
+      newerThan: [],
+      olderThan: [],
+      messageIds: [],
       hasAttachment: true,
       isUnread: false,
       isStarred: true,
@@ -335,6 +395,11 @@ describe("parseSearchQuery", () => {
       negatedTo: [],
       negatedSubject: [],
       negatedLabels: [],
+      negatedFilename: [],
+      negatedInScopes: [],
+      negatedNewerThan: [],
+      negatedOlderThan: [],
+      negatedMessageIds: [],
       negatedFreeText: [],
       negatedFlags: { hasAttachment: false, isUnread: false, isStarred: false },
     })

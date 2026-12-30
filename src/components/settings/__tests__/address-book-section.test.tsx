@@ -291,7 +291,7 @@ describe("AddressBookSection", () => {
     })
     render(<AddressBookSection />)
     await waitFor(() => expect(screen.getByTestId("carddav-book-row")))
-    fireEvent.click(screen.getByRole("button", { name: "Sync Contacts" }))
+    fireEvent.click(screen.getByRole("button", { name: "Sync now: Contacts" }))
     await waitFor(() =>
       expect(screen.getByText(/3 new or changed, 1 removed/)).toBeTruthy()
     )
@@ -320,7 +320,7 @@ describe("AddressBookSection", () => {
     expect(screen.getByText(/the contacts on the CardDAV server are not affected/i))
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Confirm disconnecting Contacts" })
+      screen.getByRole("button", { name: "Confirm disconnect Contacts" })
     )
     await waitFor(() =>
       expect(screen.queryByTestId("carddav-book-row")).toBeNull()
@@ -329,5 +329,33 @@ describe("AddressBookSection", () => {
       "SELECT * FROM contacts WHERE book_id = 'book-1'"
     )
     expect(contacts).toHaveLength(0)
+  })
+
+  it("shows an in-dialog alert when disconnecting fails", async () => {
+    setAccounts()
+    await seedBook({})
+    const failingExecutor: SqlExecutor = {
+      select: executor.select.bind(executor),
+      execute: async (sql, params) => {
+        if (/DELETE FROM carddav_books/i.test(sql)) {
+          throw new Error("disk full")
+        }
+        return executor.execute(sql, params)
+      },
+    }
+    executorHolder.current = failingExecutor
+
+    render(<AddressBookSection />)
+    await waitFor(() => expect(screen.getByTestId("carddav-book-row")))
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Disconnect Contacts" })
+    )
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Confirm disconnect Contacts" })
+    )
+    const alert = await screen.findByRole("alert")
+    expect(alert.textContent).toContain("could not be disconnected")
+    expect(screen.getByRole("dialog")).toBeTruthy()
   })
 })

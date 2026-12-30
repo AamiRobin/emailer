@@ -27,6 +27,12 @@ export type ShortcutGroup =
 export type ShortcutId =
   | "next-thread"
   | "previous-thread"
+  | "first-thread"
+  | "last-thread"
+  | "page-down-thread"
+  | "page-up-thread"
+  | "select-all"
+  | "toggle-select"
   | "open-thread"
   | "archive"
   | "trash"
@@ -99,6 +105,42 @@ export const SHORTCUTS: ReadonlyArray<ShortcutBinding> = [
     keys: "k / ↑",
     description: "Select previous thread",
     group: "navigation",
+  },
+  {
+    id: "first-thread",
+    keys: "Home",
+    description: "Select the first thread",
+    group: "navigation",
+  },
+  {
+    id: "last-thread",
+    keys: "End",
+    description: "Select the last thread",
+    group: "navigation",
+  },
+  {
+    id: "page-down-thread",
+    keys: "PageDown",
+    description: "Move down one page of threads",
+    group: "navigation",
+  },
+  {
+    id: "page-up-thread",
+    keys: "PageUp",
+    description: "Move up one page of threads",
+    group: "navigation",
+  },
+  {
+    id: "select-all",
+    keys: "Cmd/Ctrl+A",
+    description: "Select all visible threads",
+    group: "actions",
+  },
+  {
+    id: "toggle-select",
+    keys: "Space",
+    description: "Check or uncheck the selected thread",
+    group: "actions",
   },
   {
     id: "open-thread",
@@ -248,6 +290,7 @@ const KEY_NAMES: Record<string, string> = {
   Esc: "Escape",
   "↓": "ArrowDown",
   "↑": "ArrowUp",
+  Space: " ",
 }
 
 /** Bare modifier keydowns carry no bindable key. */
@@ -386,6 +429,7 @@ export function shortcutKeysFromEvent(event: KeyboardEvent): string | null {
   if (event.shiftKey && /^[a-z]$/i.test(key)) {
     return `Shift+${key.toUpperCase()}`
   }
+  if (key === " ") return "Space"
   return key
 }
 

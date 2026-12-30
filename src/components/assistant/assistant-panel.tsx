@@ -86,6 +86,7 @@ function AssistantPanelBody() {
     Record<string, ThreadTitle>
   >({})
   const endRef = useRef<HTMLDivElement>(null)
+  const requestedThreadIdsRef = useRef<Set<string>>(new Set())
 
   function close(): void {
     setAssistantOpen(false)
@@ -124,10 +125,12 @@ function AssistantPanelBody() {
   // light single-row getter (design D4; small N, panel-local). Failures
   // degrade to the placeholder — chips never become an error row.
   useEffect(() => {
+    const requested = requestedThreadIdsRef.current
     const pending = touchedThreadIds.filter(
-      (threadId) => threadTitles[threadId] === undefined
+      (threadId) => !requested.has(threadId)
     )
     if (pending.length === 0) return
+    for (const threadId of pending) requested.add(threadId)
     let cancelled = false
     void (async () => {
       const resolved = await Promise.all(
@@ -155,8 +158,9 @@ function AssistantPanelBody() {
     })()
     return () => {
       cancelled = true
+      for (const threadId of pending) requested.delete(threadId)
     }
-  }, [touchedThreadIds, threadTitles])
+  }, [touchedThreadIds])
 
   // Newest turn at the bottom: keep the end sentinel in view after every
   // conversation change (turns, busy, error).
@@ -180,49 +184,54 @@ function AssistantPanelBody() {
       data-testid="assistant-panel"
       className="flex h-full min-h-0 flex-col bg-background"
     >
-      {/* Header: identity + consent line, the New-conversation reset
-          (spec "New conversation control"; disabled mid-turn) and the
-          close (collapse = close, design D1). */}
-      <div className="flex items-start justify-between gap-2 border-b px-3 py-2.5">
-        <div className="flex min-w-0 items-start gap-2">
-          <Sparkles
-            aria-hidden
-            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-          />
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold leading-5">AI assistant</h2>
-            <p className="text-xs text-muted-foreground">
-              Answers are generated from your mailbox with read-only
-              lookups. Nothing is changed.
-            </p>
+      {/* Header: title + actions on the top row, full-width consent note
+          underneath so neither column squeezes awkwardly. */}
+      <div className="flex flex-col gap-1 border-b px-3 py-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <Sparkles
+              aria-hidden
+              className="size-4 shrink-0 text-muted-foreground"
+            />
+            <h2 className="truncate text-sm font-semibold leading-5">
+              AI assistant
+            </h2>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              aria-label="New conversation"
+              title="New conversation"
+              data-testid="assistant-new-conversation"
+              disabled={busy}
+              onClick={() => useAssistantStore.getState().resetConversation()}
+            >
+              New
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Close assistant"
+              data-testid="assistant-close"
+              onClick={close}
+            >
+              <X aria-hidden />
+            </Button>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            data-testid="assistant-new-conversation"
-            disabled={busy}
-            onClick={() => useAssistantStore.getState().resetConversation()}
-          >
-            New conversation
-          </Button>
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="Close assistant"
-            data-testid="assistant-close"
-            onClick={close}
-          >
-            <X aria-hidden />
-          </Button>
-        </div>
+        <p className="text-xs leading-snug text-muted-foreground">
+          Read-only mailbox lookups. Nothing is changed.
+        </p>
       </div>
 
       {/* The conversation (auto-scrolls to the newest turn). */}
       <div
+        role="log"
+        aria-live="polite"
+        aria-label="Assistant conversation"
         data-testid="assistant-conversation"
         className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-3 py-3"
       >
@@ -255,7 +264,7 @@ function AssistantPanelBody() {
             <p
               key={index}
               data-testid="assistant-user-turn"
-              className="ms-auto max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap"
+              className="ui-selectable ms-auto max-w-[85%] rounded-lg bg-muted px-3 py-2 text-sm whitespace-pre-wrap"
             >
               {turn.content}
             </p>
@@ -263,7 +272,7 @@ function AssistantPanelBody() {
             <div key={index} className="flex flex-col gap-1">
               <p
                 data-testid="assistant-answer-turn"
-                className="max-w-[85%] text-sm whitespace-pre-wrap"
+                className="ui-selectable max-w-[85%] text-sm whitespace-pre-wrap"
               >
                 {turn.content}
               </p>

@@ -9,12 +9,12 @@ import {
 } from "@/hooks/shortcut-bindings"
 import {
   archiveThread,
+  bulkApply,
   setThreadRead,
   setThreadStarred,
   trashThread,
 } from "@/services/email-actions/thread-actions"
 import { getExecutor } from "@/services/db/executor"
-import type { SqlExecutor } from "@/services/db/executor"
 import type { ThreadRow } from "@/services/db/threads"
 import { setSidebarCollapsedWithPersist } from "@/services/settings/preferences"
 import { triggerRefresh } from "@/services/sync/scheduler"
@@ -24,14 +24,17 @@ import { useComposerStore } from "@/stores/composer-store"
 import { useFolderCountsStore } from "@/stores/folder-counts-store"
 import { usePaletteStore } from "@/stores/palette-store"
 import {
+  clearThreadSelection,
   moveThreadSelection,
   refreshThreadList,
+  selectAllThreads,
   selectNeighboringThread,
   selectRangeTo,
   useThreadListStore,
 } from "@/stores/thread-list-store"
 import { useUiStore } from "@/stores/ui-store"
 import { openReplyForThread } from "@/components/email/reply-opener"
+import { applyAutoCopiesToComposer } from "@/services/composer/auto-copies"
 import { getComposerKeyActions } from "@/components/composer/composer-key-actions"
 import { getSnoozePresets } from "@/services/email-actions/snooze"
 import { snoozeThreadsWithRefresh } from "@/components/email/snooze-flow"
@@ -110,11 +113,16 @@ export interface UseKeyboardShortcutsOptions {
   setHelpOpen: (open: boolean) => void
 }
 
-/** Bindings that deliberately follow auto-repeat (held j/k scrolling). */
-const REPEATABLE_IDS: ReadonlySet<ShortcutId> = new Set([
-  "next-thread",
-  "previous-thread",
-])
+/** Bindings that deliberately follow auto-repeat (held navigation keys). */
+const REPEATABLE_IDS: Partial<Record<ShortcutId, true>> = {
+  "next-thread": true,
+  "previous-thread": true,
+  "page-down-thread": true,
+  "page-up-thread": true,
+}
+
+/** Rows moved by PageUp/PageDown (a conventional screenful). */
+const PAGE_STEP = 10
 
 /**
  * Map a keydown to a binding id, or null when no binding matches. The
@@ -235,43 +243,85 @@ function afterActionRefresh(): void {
   void useFolderCountsStore.getState().refreshFolderCounts()
 }
 
+/** Triage actions the keyboard can run on the cursor row or checked set. */
+type KeyboardThreadAction =
+  | "archive"
+  | "trash"
+  | "read"
+  | "unread"
+  | "star"
+  | "unstar"
+
+/** Checked rows (in list order) when a multi-selection is active, else the
+ * cursor row. Bulk keyboard actions act on the checked rows, mirroring the
+ * selection bar so the keyboard and pointer share one target set. */
+function keyboardActionTargets(): ThreadRow[] {
+  const { threads, selectedIds } = useThreadListStore.getState()
+  if (selectedIds.size > 0) {
+    return threads.filter((thread) => selectedIds.has(thread.id))
+  }
+  const current = selectedThread()
+  return current ? [current] : []
+}
+
 /**
- * Run a thread action against the selected thread (D10 executor-first:
- * pass getExecutor()). No-ops without an active account or a selection;
- * action errors (typed ThreadNotFoundError & co.) are logged, never
- * thrown into the keydown handler. On success, refreshes the caches and
- * — for removal-style actions — advances the selection to the neighbor
- * (mailbox-ui keyboard scenario).
- *
- * The action runs as the selected ROW's owning account (task 9.2, the
- * same resolution as the thread list's accountForTarget): every list row
- * carries its account_id, and in the unified inbox the selection may
- * belong to any active account — the account-scoped thread-actions refuse
- * a foreign accountId (resolveContext → ThreadNotFoundError), so the
- * active account would break exactly the rows unified view adds. In the
- * per-account views the row's account_id IS the active account
- * (behavior-preserving). "Not found in the list" cannot reach the
- * resolution — a missing row no-ops above, the pre-9.2 semantics.
+ * Run a thread action against the checked rows (or the cursor row when no
+ * multi-selection is active). Each group runs as its rows' owning account
+ * (task 9.2 — unified inbox rows may span accounts). Action errors are
+ * logged, never thrown into the keydown handler. On completion the caches
+ * refresh, removal-style single-target actions advance the cursor, and a
+ * bulk run consumes its selection.
  */
-function applyToSelectedThread(
-  apply: (
-    executor: SqlExecutor,
-    accountId: string,
-    thread: ThreadRow
-  ) => Promise<void>,
+function applyKeyboardAction(
+  action: KeyboardThreadAction,
   options: { advanceSelection?: boolean } = {}
 ): void {
   const activeAccountId = useAccountStore.getState().activeAccountId
-  const thread = selectedThread()
-  if (!activeAccountId || !thread) return
+  const targets = keyboardActionTargets()
+  if (!activeAccountId || targets.length === 0) return
+  const bulk = useThreadListStore.getState().selectedIds.size > 0
   void (async () => {
-    try {
-      await apply(getExecutor(), thread.account_id, thread)
-    } catch (error) {
-      console.warn("[use-keyboard-shortcuts] thread action failed", error)
-      return
+    const executor = getExecutor()
+    const groups = new Map<string, ThreadRow[]>()
+    for (const target of targets) {
+      const group = groups.get(target.account_id)
+      if (group) group.push(target)
+      else groups.set(target.account_id, [target])
     }
-    if (options.advanceSelection) selectNeighboringThread(thread.id)
+    for (const [accountId, group] of groups) {
+      try {
+        if (group.length === 1) {
+          const thread = group[0] as ThreadRow
+          if (action === "archive") {
+            await archiveThread(executor, accountId, thread.id)
+          } else if (action === "trash") {
+            await trashThread(executor, accountId, thread.id)
+          } else if (action === "read" || action === "unread") {
+            await setThreadRead(executor, accountId, thread.id, action === "read")
+          } else {
+            await setThreadStarred(
+              executor,
+              accountId,
+              thread.id,
+              action === "star"
+            )
+          }
+        } else {
+          await bulkApply(
+            executor,
+            accountId,
+            group.map((thread) => thread.id),
+            action
+          )
+        }
+      } catch (error) {
+        console.warn("[use-keyboard-shortcuts] thread action failed", error)
+      }
+    }
+    if (options.advanceSelection) {
+      selectNeighboringThread((targets[0] as ThreadRow).id)
+    }
+    if (bulk) clearThreadSelection()
     afterActionRefresh()
   })()
 }
@@ -279,9 +329,9 @@ function applyToSelectedThread(
 /** Open the composer from the keyboard (the `c` compose binding). Reply
  * takes the shared prefill path instead — see the "reply" handler. */
 function openComposer(): void {
-  useComposerStore
-    .getState()
-    .openNew(useAccountStore.getState().activeAccountId)
+  const activeAccountId = useAccountStore.getState().activeAccountId
+  useComposerStore.getState().openNew(activeAccountId)
+  applyAutoCopiesToComposer(activeAccountId)
   useUiStore.getState().setComposerOpen(true)
 }
 
@@ -453,7 +503,7 @@ export function useKeyboardShortcuts({
       }
 
       // Auto-repeat only for list navigation.
-      if (event.repeat && !REPEATABLE_IDS.has(id)) return
+      if (event.repeat && REPEATABLE_IDS[id] !== true) return
 
       switch (id) {
         case "next-thread":
@@ -468,6 +518,57 @@ export function useKeyboardShortcuts({
             return
           }
           moveThreadSelection(id === "next-thread" ? 1 : -1)
+          return
+        }
+        case "first-thread":
+        case "last-thread":
+        case "page-down-thread":
+        case "page-up-thread": {
+          if (!isThreadListContext()) return
+          const { threads } = useThreadListStore.getState()
+          if (threads.length === 0) return
+          event.preventDefault()
+          const current = selectedThread()
+          const currentIndex = current
+            ? threads.findIndex((thread) => thread.id === current.id)
+            : -1
+          let targetIndex: number
+          if (id === "first-thread") {
+            targetIndex = 0
+          } else if (id === "last-thread") {
+            targetIndex = threads.length - 1
+          } else if (id === "page-down-thread") {
+            targetIndex =
+              currentIndex === -1
+                ? 0
+                : Math.min(currentIndex + PAGE_STEP, threads.length - 1)
+          } else {
+            targetIndex =
+              currentIndex === -1
+                ? 0
+                : Math.max(currentIndex - PAGE_STEP, 0)
+          }
+          const target = threads[targetIndex]
+          if (!target) return
+          if (event.shiftKey) {
+            selectRangeTo(target.id)
+            return
+          }
+          useUiStore.getState().setActiveThread(target.id)
+          return
+        }
+        case "select-all": {
+          if (!isThreadListContext()) return
+          event.preventDefault()
+          selectAllThreads()
+          return
+        }
+        case "toggle-select": {
+          if (!isThreadListContext()) return
+          const thread = selectedThread()
+          if (!thread) return
+          event.preventDefault()
+          useThreadListStore.getState().toggleThreadSelection(thread.id)
           return
         }
         case "open-thread": {
@@ -486,48 +587,32 @@ export function useKeyboardShortcuts({
         case "archive": {
           if (!isThreadListContext()) return
           event.preventDefault()
-          applyToSelectedThread(
-            (executor, accountId, thread) =>
-              archiveThread(executor, accountId, thread.id),
-            { advanceSelection: true }
-          )
+          applyKeyboardAction("archive", { advanceSelection: true })
           return
         }
         case "trash": {
           if (!isThreadListContext()) return
           event.preventDefault()
-          applyToSelectedThread(
-            (executor, accountId, thread) =>
-              trashThread(executor, accountId, thread.id),
-            { advanceSelection: true }
-          )
+          applyKeyboardAction("trash", { advanceSelection: true })
           return
         }
         case "toggle-read": {
           if (!isThreadListContext()) return
           event.preventDefault()
-          applyToSelectedThread((executor, accountId, thread) =>
-            setThreadRead(
-              executor,
-              accountId,
-              thread.id,
-              // Unread messages present → mark read; otherwise unread.
-              thread.unread_count > 0
-            )
-          )
+          const targets = keyboardActionTargets()
+          if (targets.length === 0) return
+          // Unread messages present → mark read; otherwise unread.
+          const read = targets.some((thread) => thread.unread_count > 0)
+          applyKeyboardAction(read ? "read" : "unread")
           return
         }
         case "toggle-star": {
           if (!isThreadListContext()) return
           event.preventDefault()
-          applyToSelectedThread((executor, accountId, thread) =>
-            setThreadStarred(
-              executor,
-              accountId,
-              thread.id,
-              thread.is_starred !== 1
-            )
-          )
+          const targets = keyboardActionTargets()
+          if (targets.length === 0) return
+          const starred = targets.some((thread) => thread.is_starred !== 1)
+          applyKeyboardAction(starred ? "star" : "unstar")
           return
         }
         case "snooze": {

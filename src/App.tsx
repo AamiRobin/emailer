@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 
+import { ErrorBoundary } from "@/components/error-boundary"
 import { MailShell } from "@/components/layout/mail-shell"
 import { ShortcutsOverlay } from "@/components/layout/shortcuts-overlay"
 import { Titlebar } from "@/components/layout/titlebar"
@@ -49,7 +50,10 @@ export default function App() {
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
         <Titlebar />
         <div className="flex flex-1 items-center justify-center">
-          <p className="max-w-md text-center text-sm text-muted-foreground">
+          <p
+            role="alert"
+            className="ui-selectable max-w-md text-center text-sm text-muted-foreground"
+          >
             Failed to initialize the local database. {initError}
           </p>
         </div>
@@ -62,7 +66,9 @@ export default function App() {
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
         <Titlebar />
         <div className="flex flex-1 items-center justify-center">
-          <p className="text-sm text-muted-foreground">Loading…</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading…
+          </p>
         </div>
       </div>
     )
@@ -72,7 +78,9 @@ export default function App() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
       <Titlebar />
       <div className="flex min-h-0 flex-1">
-        <MailShell />
+        <ErrorBoundary label="Mailbox">
+          <MailShell />
+        </ErrorBoundary>
         <ShortcutsOverlay open={helpOpen} onOpenChange={setHelpOpen} />
       </div>
     </div>

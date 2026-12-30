@@ -21,6 +21,7 @@
 //! Only the HTTP STATUS crosses back to the webview; transport failures
 //! surface as `Err` text.
 
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,6 +30,108 @@ use tokio_native_tls::native_tls;
 use tokio_native_tls::TlsConnector as TokioTlsConnector;
 
 use crate::ai::http::parse_response;
+
+/// Reject non-globally-routable IP addresses (loopback, RFC 1918,
+/// link-local / cloud metadata, CGNAT, unspecified, multicast, ULA,
+/// documentation/broadcast, and IPv4-mapped IPv6 equivalents) so a
+/// sender-controlled `List-Unsubscribe-Post` header cannot pivot to
+/// internal or host-local services.
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_ipv4(v4),
+        IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_public_ipv4(mapped);
+            }
+            is_public_ipv6(v6)
+        }
+    }
+}
+
+fn is_public_ipv4(ip: Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        // "This network" 0.0.0.0/8
+        || o[0] == 0
+        // IETF Protocol Assignments 192.0.0.0/24
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        // Benchmarking 198.18.0.0/15
+        || (o[0] == 198 && (o[1] & 0xfe) == 18)
+        // Reserved 240.0.0.0/4
+        || o[0] >= 240)
+}
+
+fn is_public_ipv6(ip: Ipv6Addr) -> bool {
+    let segs = ip.segments();
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        // ULA fc00::/7
+        || (segs[0] & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (segs[0] & 0xffc0) == 0xfe80
+        // IPv4-compatible ::/96 (deprecated)
+        || (segs[0] == 0
+            && segs[1] == 0
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0
+            && segs[5] == 0)
+        // NAT64 64:ff9b::/96 and 64:ff9b:1::/48
+        || (segs[0] == 0x0064 && segs[1] == 0xff9b)
+        // Discard-only 100::/64
+        || (segs[0] == 0x0100 && segs[1] == 0 && segs[2] == 0 && segs[3] == 0)
+        // 6to4 2002::/16
+        || segs[0] == 0x2002
+        // Teredo 2001::/32
+        || (segs[0] == 0x2001 && segs[1] == 0)
+        // IPv4-translated ::ffff:0:0:0/96
+        || (segs[0] == 0
+            && segs[1] == 0
+            && segs[2] == 0
+            && segs[3] == 0
+            && segs[4] == 0xffff
+            && segs[5] == 0)
+        // Deprecated site-local fec0::/10
+        || (segs[0] & 0xffc0) == 0xfec0
+        // Benchmarking 2001:2::/48
+        || (segs[0] == 0x2001 && segs[1] == 0x0002 && segs[2] == 0)
+        // ORCHID 2001:10::/28 and ORCHIDv2 2001:20::/28
+        || (segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0010)
+        || (segs[0] == 0x2001 && (segs[1] & 0xfff0) == 0x0020)
+        // Documentation 2001:db8::/32
+        || (segs[0] == 0x2001 && segs[1] == 0x0db8))
+}
+
+async fn resolve_public_addr(host: &str, port: u16) -> Result<SocketAddr, String> {
+    if host.eq_ignore_ascii_case("localhost")
+        || host.to_ascii_lowercase().ends_with(".localhost")
+    {
+        return Err("unsubscribe URL must not target a local host".to_string());
+    }
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
+        .await
+        .map_err(|error| format!("failed to resolve {host}: {error}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("no addresses found for {host}"));
+    }
+    if let Some(blocked) = addrs.iter().find(|addr| !is_public_ip(addr.ip())) {
+        return Err(format!(
+            "unsubscribe URL resolves to a non-public address ({})",
+            blocked.ip()
+        ));
+    }
+    Ok(addrs[0])
+}
 
 /// Total budget for connect + TLS + request write + response read (the
 /// caller keeps its UI; an unsubscribe must never hang it).
@@ -151,7 +254,8 @@ pub async fn unsubscribe_one_click_post(url: String) -> Result<u16, String> {
     let target = validate_unsubscribe_url(&url)?;
 
     let exchange = async {
-        let tcp = TcpStream::connect((target.host.as_str(), target.port))
+        let addr = resolve_public_addr(&target.host, target.port).await?;
+        let tcp = TcpStream::connect(addr)
             .await
             .map_err(|error| {
                 format!("unsubscribe connect to {} failed: {error}", target.host)
@@ -342,5 +446,43 @@ mod tests {
         // Terminator only counts when the blank line is complete.
         assert_eq!(super::find_header_end(b"HTTP/1.1 200 OK\r\n\r"), None);
         assert_eq!(super::find_header_end(b""), None);
+    }
+
+    #[test]
+    fn rejects_non_public_ips_for_ssrf_defense() {
+        use std::net::IpAddr;
+        for blocked in [
+            "127.0.0.1",
+            "10.0.0.1",
+            "172.16.0.5",
+            "192.168.1.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "0.0.0.0",
+            "192.0.0.1",
+            "::1",
+            "::ffff:127.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:0:127.0.0.1",
+            "::192.0.2.1",
+            "fe80::1",
+            "fec0::1",
+            "fc00::1",
+            "fd12:3456::1",
+            "64:ff9b::127.0.0.1",
+            "2002:c000:0201::",
+            "2001:0000::1",
+            "2001:2::1",
+            "2001:10::1",
+            "2001:20::1",
+            "100::1",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(!super::is_public_ip(ip), "expected {blocked} to be blocked");
+        }
+        for allowed in ["93.184.216.34", "1.1.1.1", "2606:2800:220:1:248:1893:25c8:1946"] {
+            let ip: IpAddr = allowed.parse().unwrap();
+            assert!(super::is_public_ip(ip), "expected {allowed} to be allowed");
+        }
     }
 }

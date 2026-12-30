@@ -102,7 +102,9 @@ describe("compose request subscription", () => {
     const off = await onComposeRequest(() => {
       calls += 1
     })
-    captured?.({} as Event<unknown>)
+    const handler = captured as EventCallback<unknown> | null
+    expect(handler).not.toBeNull()
+    handler!({} as Event<unknown>)
     expect(calls).toBe(1)
     off()
     expect(captured).toBeNull()

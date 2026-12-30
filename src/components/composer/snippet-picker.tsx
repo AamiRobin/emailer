@@ -44,6 +44,7 @@ export function SnippetPicker({
             variant="ghost"
             size="sm"
             aria-label="Insert snippet"
+            className="text-muted-foreground hover:text-foreground"
             disabled={disabled}
           >
             <ScrollText aria-hidden />

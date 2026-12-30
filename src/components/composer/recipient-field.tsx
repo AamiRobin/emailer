@@ -184,7 +184,7 @@ export function RecipientField({
   }
 
   return (
-    <div className="relative flex min-h-8 flex-1 flex-wrap items-center gap-1 rounded-lg border border-input bg-transparent px-2 py-1 text-sm transition-colors focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 dark:bg-input/30">
+    <div className="relative flex min-h-8 flex-1 flex-wrap items-center gap-1 rounded-lg border border-transparent bg-transparent px-2 py-1 text-sm transition-colors hover:border-input focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40 dark:focus-within:bg-input/20">
       {recipients.map((recipient, index) => {
         const invalid = !isValidEmail(recipient.email)
         const chipLabel = recipientLabel(recipient)
@@ -245,7 +245,7 @@ export function RecipientField({
         }}
         placeholder={recipients.length === 0 ? placeholder : undefined}
         autoComplete="off"
-        className="h-auto min-w-24 flex-1 rounded-none border-0 bg-transparent px-0 py-0 text-sm focus-visible:ring-0 dark:bg-transparent"
+        className="h-auto min-w-24 flex-1 rounded-none border-0 bg-transparent pl-0.5 pr-0 py-0 text-sm focus-visible:ring-0 dark:bg-transparent"
       />
       {suggestions && suggestions.length > 0 ? (
         <div

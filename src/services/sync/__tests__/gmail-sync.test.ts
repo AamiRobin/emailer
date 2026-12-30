@@ -57,6 +57,8 @@ interface FakeGmailMessage {
   /** List-unsubscribe capture (task 18.3, D13). */
   listUnsubscribe?: string
   listUnsubscribePost?: string
+  /** Disposition-Notification-To capture (RFC 8098). */
+  readReceiptTo?: string
   date: number
   textBody?: string
 }
@@ -77,6 +79,7 @@ function toNormalizedMessage(message: FakeGmailMessage): NormalizedMessage {
     subject: message.subject,
     listUnsubscribe: message.listUnsubscribe,
     listUnsubscribePost: message.listUnsubscribePost,
+    readReceiptTo: message.readReceiptTo,
     from: [{ email: message.fromEmail }],
     to: (message.toEmails ?? []).map((email) => ({ email })),
     cc: [],
@@ -432,6 +435,27 @@ describe("gmail sync engine", () => {
     })
     // A message without the headers keeps the column NULL.
     expect(byGmailId.get("202")?.headers).toBeNull()
+  })
+
+  it("captures Disposition-Notification-To into the stored headers JSON", async () => {
+    harness.provider.addMessage(
+      message({
+        id: "203",
+        threadId: "t3",
+        fromEmail: "alice@example.net",
+        readReceiptTo: "Alice <alice@example.net>",
+      })
+    )
+
+    await harness.sync()
+
+    const rows = await harness.executor.select<{ headers: string | null }>(
+      "SELECT headers FROM messages WHERE gmail_message_id = $1",
+      ["203"]
+    )
+    expect(JSON.parse(rows[0]?.headers ?? "null")).toEqual({
+      "disposition-notification-to": "Alice <alice@example.net>",
+    })
   })
 
   it("first sync runs the full path: labels, threads, messages, caches and cursor", async () => {

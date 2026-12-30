@@ -179,6 +179,24 @@ impl AiProvider for GeminiClient {
         let body = serde_json::to_string(&wire_request)
             .map_err(|error| AiError::Config(format!("failed to encode the request body: {error}")))?;
 
+        if request.model.is_empty()
+            || !request
+                .model
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b':'))
+        {
+            return Err(AiError::Config("invalid Gemini model name".to_string()));
+        }
+        if self.api_key.is_empty()
+            || self.api_key.bytes().any(|b| {
+                b.is_ascii_control()
+                    || b.is_ascii_whitespace()
+                    || matches!(b, b'&' | b'#' | b'=' | b'?')
+            })
+        {
+            return Err(AiError::Config("invalid Gemini API key format".to_string()));
+        }
+
         // The key lives in the query string — this URL never reaches a
         // log line or error message (module docs).
         let url = format!(
@@ -352,5 +370,22 @@ mod tests {
         let client = GeminiClient::new("k".to_string()).with_base_url(server.base_url());
         let err = client.chat(sample_request()).await.unwrap_err();
         assert_eq!(err.kind(), "parse");
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_model_and_api_key() {
+        let mut bad_model = sample_request();
+        bad_model.model = "../evil".to_string();
+        let client = GeminiClient::new("valid-key".to_string());
+        assert_eq!(client.chat(bad_model).await.unwrap_err().kind(), "config");
+
+        for bad_key in ["", "k&x=1", "k?x=1", "k=1", "k#frag", "k\n"] {
+            let client = GeminiClient::new(bad_key.to_string());
+            assert_eq!(
+                client.chat(sample_request()).await.unwrap_err().kind(),
+                "config",
+                "expected config error for {bad_key:?}"
+            );
+        }
     }
 }

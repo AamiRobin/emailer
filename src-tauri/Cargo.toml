@@ -68,7 +68,7 @@ tauri-plugin-global-shortcut = "2"
 
 # Mail engine (IMAP fetch / message parsing / SMTP send)
 async-imap = { version = "0.11", default-features = false, features = ["runtime-tokio"] }# "rt" + "macros" power #[tokio::test] for the OAuth loopback server tests
-tokio = { version = "1", features = ["net", "io-util", "time", "rt", "macros"] }
+tokio = { version = "1", features = ["net", "io-util", "time", "rt", "macros", "sync"] }
 tokio-native-tls = "0.3"
 futures = "0.3"
 mail-parser = "0.11"

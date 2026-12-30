@@ -48,7 +48,7 @@ mod unsubscribe;
 mod updates;
 
 // CSP note (tauri.conf.json is plain JSON, so this lives here):
-// `script-src` carries two pinned hashes and no `'unsafe-inline'`:
+// `script-src` carries four pinned hashes and no `'unsafe-inline'`:
 //   - `sha256-ka5fJDC6WqCeQtMKBl4z4MfkyFZlddmyWHvmhJNseFk=` — next-themes'
 //     theme-init script. Its bytes are a pure function of the fixed props
 //     ThemeProvider passes (`attribute="class"`, `defaultTheme="system"`,
@@ -56,10 +56,15 @@ mod updates;
 //     defaults for the rest), so renderToString() of the provider yields a
 //     deterministic script body. Hash computed once in
 //     _compute-csp-hashes.mjs; if next-themes is ever upgraded, re-run it.
-//   - `sha256-Z3Du8nrfS1AJZuAiBe6/aDaV04rs2gNm+ZcmXD51VfY=` — the email
-//     frame's resize reporter (safe-email-frame.tsx RESIZE_SCRIPT). The
-//     frame is sandboxed opaque-origin, so this is defense-in-depth, not the
-//     primary containment.
+//   - The three email-frame scripts (src/components/email/frame-scripts/
+//     resize.js, find.js, link.js), imported verbatim with `?raw` so their
+//     bytes are identical in dev and production. Their hashes are pinned
+//     here by sha256: resize = MQuIQVofoRNSV9g4YZJyJv3LeIse16t7aFM2KC/wZXc=,
+//     find = Fl4ib2y6TcewO1xVQdL7hbcmJNqftymxezrTgrQ6swE=,
+//     link = hdZBz+28Evlo1ptIyxF8oubYAAMIg4TlwGCuTi8DQps=.
+//     frame-scripts.test.ts recomputes them from the strings and fails the
+//     suite if the CSP drifts. The frame is sandboxed opaque-origin, so
+//     these hashes are defense-in-depth, not the primary containment.
 // `style-src` still needs `'unsafe-inline'`: React renders inline `style={...}`
 // attributes throughout the app, and Tauri's CSP is a static string, so there
 // is no per-request nonce to mint. Vite already puts all authored CSS in
@@ -91,7 +96,7 @@ fn external_navigation_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin
             let is_external_link = matches!(url.scheme(), "http" | "https" | "mailto" | "tel");
 
             if is_external_link {
-                log::info!("opening external link in system browser: {}", url);
+                log::info!("opening external {} link in system browser", url.scheme());
                 let _ = webview.opener().open_url(url.as_str(), None::<&str>);
                 return false;
             }
@@ -99,7 +104,7 @@ fn external_navigation_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin
             // Deny by default: anything not explicitly allowed above (odd
             // schemes, file:, javascript:, ...) must not navigate the
             // webview.
-            log::warn!("blocked navigation to non-allowlisted URL: {}", url);
+            log::warn!("blocked navigation to non-allowlisted {} URL", url.scheme());
             false
         })
         .build()
@@ -156,6 +161,8 @@ pub fn run() {
         .plugin(external_navigation_plugin())
         .manage(updates::UpdatesState::default())
         .manage(desktop::DesktopState::default())
+        // IMAP IDLE cancellation channels (parity round 4).
+        .manage(imap::commands::IdleState::default())
         // AI assistance (task 4.1, design D1): the shared per-surface
         // rate limiter for ai_chat calls.
         .manage(ai::AiState::default())
@@ -205,6 +212,8 @@ pub fn run() {
             desktop::force_close_popout,
             imap::commands::imap_test_connection,
             imap::commands::imap_list_folders,
+            imap::commands::imap_idle_wait,
+            imap::commands::imap_idle_cancel,
             imap::commands::imap_fetch_messages,
             imap::commands::imap_fetch_flags,
             imap::commands::imap_fetch_flags_changed,

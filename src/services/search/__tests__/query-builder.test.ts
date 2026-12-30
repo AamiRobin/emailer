@@ -701,3 +701,79 @@ describe("buildThreadSearchSql folding + OR mode (task 1.3)", () => {
     expect(counted.params).toEqual(["acc-1", '"alpha" OR "beta"'])
   })
 })
+
+describe("parity round 4 search operators", () => {
+  it("builds filename: over the attachments table with folded matching", () => {
+    const { sql, params } = build("filename:report")
+    expect(sql).toContain("JOIN attachments a ON a.message_id = m.id")
+    expect(sql).toContain("a.filename COLLATE NOCASE LIKE $2")
+    expect(params).toEqual(["acc-1", "%report%", accentGlob("report")])
+
+    const negated = build("-filename:report")
+    expect(negated.sql).toContain("NOT EXISTS ( SELECT 1 FROM messages m JOIN attachments a")
+    expect(negated.params).toEqual(["acc-1", "%report%", accentGlob("report")])
+  })
+
+  it("builds in: scopes as a union over special-use labels and lifts hidden mail for anywhere", () => {
+    const inbox = build("in:inbox")
+    expect(inbox.sql).toContain("l.special_use = $2")
+    expect(inbox.sql).toContain("threads.is_trashed = 0")
+    expect(inbox.sql).toContain("threads.is_spam = 0")
+    expect(inbox.params).toEqual(["acc-1", "inbox"])
+
+    const union = build("in:inbox in:sent")
+    expect(union.sql).toContain("l.special_use = $2")
+    expect(union.sql).toContain("l.special_use = $3")
+    expect(union.sql).toContain(") OR (")
+    expect(union.params).toEqual(["acc-1", "inbox", "sent"])
+
+    const anywhere = build("in:anywhere")
+    expect(anywhere.sql).not.toContain("threads.is_trashed = 0")
+    expect(anywhere.sql).not.toContain("threads.is_spam = 0")
+    expect(anywhere.params).toEqual(["acc-1"])
+
+    const trash = build("in:trash")
+    expect(trash.sql).not.toContain("threads.is_trashed = 0")
+    expect(trash.sql).toContain("threads.is_trashed = 1")
+
+    const custom = build("in:receipts")
+    expect(custom.sql).toContain("l.name = $2 COLLATE NOCASE")
+    expect(custom.params).toEqual(["acc-1", "receipts", "%/receipts"])
+
+    const negated = build("-in:trash")
+    expect(negated.sql).toContain("NOT (threads.is_trashed = 1)")
+    expect(negated.sql).toContain("threads.is_trashed = 0")
+  })
+
+  it("resolves newer_than:/older_than: against the supplied clock", () => {
+    const now = 1_000_000_000
+    const { sql, params } = buildThreadSearchSql(
+      "acc-1",
+      parseSearchQuery("newer_than:7d older_than:2m -newer_than:1y -older_than:3d"),
+      { now }
+    )
+    const compact = sql.replace(/\s+/g, " ").trim()
+    expect(compact).toContain("WHERE m.thread_id = threads.id AND m.date >= $2")
+    expect(compact).toContain("WHERE m.thread_id = threads.id AND m.date < $3")
+    expect(compact).toContain("NOT EXISTS ( SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.date >= $4")
+    expect(compact).toContain("NOT EXISTS ( SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.date < $5")
+    expect(params).toEqual([
+      "acc-1",
+      now - 7 * 86_400,
+      now - 2 * 30 * 86_400,
+      now - 365 * 86_400,
+      now - 3 * 86_400,
+    ])
+  })
+
+  it("builds rfc822msgid: as an exact case-insensitive match with or without brackets", () => {
+    const { sql, params } = build("rfc822msgid:<ABC@Example.com>")
+    expect(sql).toContain(
+      "m.message_id_header COLLATE NOCASE IN ($2, $3)"
+    )
+    expect(params).toEqual(["acc-1", "ABC@Example.com", "<ABC@Example.com>"])
+
+    const negated = build("-rfc822msgid:abc@example.com")
+    expect(negated.sql).toContain("NOT EXISTS ( SELECT 1 FROM messages m WHERE m.thread_id = threads.id AND m.message_id_header")
+  })
+})

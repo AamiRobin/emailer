@@ -83,6 +83,34 @@ impl Conn {
     }
 }
 
+fn is_http_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(
+                    b,
+                    b'!' | b'#'
+                        | b'$'
+                        | b'%'
+                        | b'&'
+                        | b'\''
+                        | b'*'
+                        | b'+'
+                        | b'-'
+                        | b'.'
+                        | b'^'
+                        | b'_'
+                        | b'`'
+                        | b'|'
+                        | b'~'
+                )
+        })
+}
+
+fn is_header_value_safe(s: &str) -> bool {
+    !s.bytes().any(|b| b.is_ascii_control())
+}
+
 /// Issue one HTTP request with an arbitrary method, body and extra
 /// headers (Content-Length/Connection/Host are added here; Content-Type
 /// and Authorization come in via `extra_headers`). Reads the whole
@@ -94,6 +122,14 @@ pub(crate) async fn request_raw(
     extra_headers: &[(&str, &str)],
     body: &str,
 ) -> Result<RawResponse, CaldavError> {
+    if !is_http_token(method) {
+        return Err(CaldavError::Config("invalid HTTP method".to_string()));
+    }
+    for (name, value) in extra_headers {
+        if !is_http_token(name) || !is_header_value_safe(value) {
+            return Err(CaldavError::Config("invalid HTTP header".to_string()));
+        }
+    }
     let parsed: RequestUrl = parse_request_url(url)?;
     let payload = body.as_bytes();
 
@@ -248,5 +284,18 @@ mod tests {
     fn join_url_rejects_empty_hrefs() {
         let base = parse_request_url("https://dav.example.com/").unwrap();
         assert!(join_url(&base, "   ").is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_http_tokens_and_control_bytes() {
+        assert!(super::is_http_token("PROPFIND"));
+        assert!(super::is_http_token("If-Match"));
+        assert!(!super::is_http_token(""));
+        assert!(!super::is_http_token("GET\r\nX: 1"));
+        assert!(!super::is_http_token("Bad Header"));
+        assert!(super::is_header_value_safe("\"etag-123\""));
+        assert!(!super::is_header_value_safe("a\r\nb"));
+        assert!(!super::is_header_value_safe("a\x0bvertical"));
+        assert!(!super::is_header_value_safe("a\x7fdel"));
     }
 }

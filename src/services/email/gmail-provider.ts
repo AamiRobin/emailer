@@ -1,6 +1,7 @@
 import type { LabelType, SpecialUse } from "../db/labels"
 import { decryptCredentials } from "../crypto/credentials"
 import type {
+  AutoReplySettings,
   ConnectionTestResult,
   DeltaSyncResult,
   EmailAccount,
@@ -19,11 +20,13 @@ import type {
 } from "./types"
 import { ProviderAuthError } from "./types"
 import { parseAuthResults } from "./auth-results"
+import { parseImportanceHeaders } from "./importance"
 import type {
   GmailHistoryRecord,
   GmailLabel,
   GmailMessage,
   GmailMessagePart,
+  GmailVacationSettings,
 } from "./gmail-api"
 import { GmailApiError, createGmailClient } from "./gmail-api"
 import { registerProvider } from "./provider-factory"
@@ -388,6 +391,11 @@ export function mapGmailMessage(message: GmailMessage): NormalizedMessage {
     // the sync engine stores the pair in the message's headers JSON.
     listUnsubscribe: headerValue(payload, "List-Unsubscribe"),
     listUnsubscribePost: headerValue(payload, "List-Unsubscribe-Post"),
+    readReceiptTo: headerValue(payload, "Disposition-Notification-To"),
+    importance: parseImportanceHeaders(
+      headerValue(payload, "Importance"),
+      headerValue(payload, "X-Priority")
+    ),
     // Task 2.1 (design D10): Gmail REST is called TS-side (plugin-http), so
     // its headers never transit Rust — parse HERE at ingestion instead,
     // with the same compact format and worst-wins rule as the Rust parser
@@ -500,6 +508,50 @@ export interface GmailProviderDeps {
   /** Pre-resolved token envelope; when absent the encrypted
    * account.credentialsJson envelope is decrypted on first token use. */
   tokenEnvelope?: GmailTokenEnvelope | null
+}
+
+/** Gmail vacation response → provider-agnostic auto-reply settings. */
+export function gmailVacationToAutoReply(
+  vacation: GmailVacationSettings
+): AutoReplySettings {
+  const toSeconds = (value: string | undefined): number | null => {
+    if (value === undefined || value === "") return null
+    const ms = Number(value)
+    return Number.isFinite(ms) && ms > 0 ? Math.floor(ms / 1000) : null
+  }
+  return {
+    enabled: vacation.enableAutoReply === true,
+    subject: vacation.responseSubject ?? "",
+    body:
+      vacation.responseBodyPlainText ??
+      vacation.responseBodyHtml ??
+      "",
+    startsAt: toSeconds(vacation.startTime),
+    endsAt: toSeconds(vacation.endTime),
+    audience: vacation.restrictToContacts
+      ? "contacts"
+      : vacation.restrictToDomain
+        ? "organization"
+        : "everyone",
+  }
+}
+
+/** Provider-agnostic auto-reply settings → Gmail vacation PUT body. */
+export function autoReplyToGmailVacation(
+  settings: AutoReplySettings
+): GmailVacationSettings {
+  const vacation: GmailVacationSettings = {
+    enableAutoReply: settings.enabled,
+    responseSubject: settings.subject,
+    responseBodyPlainText: settings.body,
+    restrictToContacts: settings.audience === "contacts",
+    restrictToDomain: settings.audience === "organization",
+  }
+  if (settings.startsAt !== null && settings.endsAt !== null) {
+    vacation.startTime = String(settings.startsAt * 1000)
+    vacation.endTime = String(settings.endsAt * 1000)
+  }
+  return vacation
 }
 
 /**
@@ -801,8 +853,9 @@ export function createGmailProvider(
       // enqueue time — the passphrase exists only there) and is
       // transmitted verbatim; rebuilding from the structured fields would
       // unwrap the protection. The fields stay for bookkeeping only.
-      if (input.pgpMime) {
-        await client.sendMessageRaw(stringToBase64Url(input.pgpMime))
+      const prebuilt = input.pgpMime ?? input.rawMime
+      if (prebuilt) {
+        await client.sendMessageRaw(stringToBase64Url(prebuilt))
         return { messageId: input.messageId ?? "" }
       }
       const built = buildMimeMessage(input)
@@ -833,6 +886,14 @@ export function createGmailProvider(
         }
       }
       await client.insertMessageRaw(bytesToBase64Url(raw), [...labelIds])
+    },
+
+    async getAutoReplySettings(): Promise<AutoReplySettings> {
+      return gmailVacationToAutoReply(await client.getVacation())
+    },
+
+    async setAutoReplySettings(settings: AutoReplySettings): Promise<void> {
+      await client.updateVacation(autoReplyToGmailVacation(settings))
     },
 
     async testConnection(): Promise<ConnectionTestResult> {

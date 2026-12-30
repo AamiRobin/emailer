@@ -1095,12 +1095,23 @@ export function primaryParticipantName(
   return first ? first.name || first.email : ""
 }
 
-/** List display: primary participant plus a "+N" for the rest. */
+/** List display: primary participant plus a "+N" for the rest. When
+ * `selfEmail` is provided, the owning account's own address is excluded
+ * from the "+N" count (if other participants exist) so single-sender
+ * emails do not falsely render as "Sender (+1)". */
 export function formatThreadParticipants(
-  participants: ThreadParticipant[]
+  participants: ThreadParticipant[],
+  selfEmail?: string | null
 ): string {
-  const primary = primaryParticipantName(participants)
+  const normalizedSelf = selfEmail?.trim().toLowerCase()
+  const filtered = normalizedSelf
+    ? participants.filter(
+        (entry) => entry.email.trim().toLowerCase() !== normalizedSelf
+      )
+    : participants
+  const effective = filtered.length > 0 ? filtered : participants
+  const primary = primaryParticipantName(effective)
   if (!primary) return ""
-  const rest = participants.length - 1
+  const rest = effective.length - 1
   return rest > 0 ? `${primary} (+${rest})` : primary
 }

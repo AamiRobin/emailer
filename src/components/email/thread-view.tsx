@@ -7,6 +7,7 @@ import {
   useSyncExternalStore,
   type RefObject,
 } from "react"
+import { toast } from "sonner"
 import {
   AppWindow,
   Archive,
@@ -68,7 +69,10 @@ import {
   trashThread,
 } from "@/services/email-actions/thread-actions"
 import { setThreadNote } from "@/services/email-actions/notes"
-import { getMarkReadOnOpen } from "@/services/settings/preferences"
+import {
+  getMarkReadTiming,
+  type MarkReadTiming,
+} from "@/services/settings/preferences"
 import { useFolderCountsStore } from "@/stores/folder-counts-store"
 import {
   parseThreadParticipants,
@@ -229,10 +233,24 @@ export function ThreadView() {
 
   if (!activeThread || !activeAccountId) {
     return (
-      <div data-testid="thread-empty" className="flex h-full min-h-0 flex-col">
-        <div className="p-8 text-center text-muted-foreground">
+      <div
+        data-testid="thread-empty"
+        className="flex h-full min-h-0 flex-col items-center justify-center gap-2 p-8 text-center"
+      >
+        <MailOpen
+          aria-hidden
+          className="mb-1 size-8 text-muted-foreground/50"
+        />
+        <p className="text-sm font-medium text-foreground">
           No message selected
-        </div>
+        </p>
+        <p className="text-xs text-muted-foreground">
+          Choose a conversation from the list to read it, or press{" "}
+          <kbd className="rounded border bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground">
+            C
+          </kbd>{" "}
+          to compose.
+        </p>
       </div>
     )
   }
@@ -366,6 +384,10 @@ function ThreadViewContent({
   // Thread opens already marked read — the once-per-open guard (a ref
   // survives React StrictMode's double effect invocation).
   const markedReadRef = useRef<Set<string>>(new Set())
+  // Cancels a delayed mark-read timer when the open thread changes or the
+  // view unmounts (the 2s/5s timing must not mark a message the user only
+  // passed over — same contract as the preference's "never" option).
+  const cancelPendingReadRef = useRef<(() => void) | null>(null)
 
   const thread = state.loaded?.thread ?? null
   const messages = state.loaded?.messages ?? []
@@ -524,6 +546,12 @@ function ThreadViewContent({
           markedReadRef,
           () => {
             if (!cancelled) setHasUnread(false)
+          },
+          {
+            isCancelled: () => cancelled,
+            setCancel: (cancel) => {
+              cancelPendingReadRef.current = cancel
+            },
           }
         )
       } catch (error) {
@@ -543,6 +571,8 @@ function ThreadViewContent({
     })()
     return () => {
       cancelled = true
+      cancelPendingReadRef.current?.()
+      cancelPendingReadRef.current = null
     }
     // Only the thread id drives the load: the owning account comes from
     // the loaded row (task 9.2), and active-account switches remount this
@@ -687,9 +717,11 @@ function ThreadViewContent({
           })
           .catch((error) => {
             console.warn("[thread-view] allow-sender failed", error)
+            toast.error("Could not allow images from this sender")
           })
       } catch (error) {
         console.warn("[thread-view] allow-sender unavailable", error)
+        toast.error("Could not allow images from this sender")
       }
     },
     [owningAccountId]
@@ -713,12 +745,22 @@ function ThreadViewContent({
           })
           .catch((error) => {
             console.warn(`[thread-view] ${action} failed`, error)
+            const verb =
+              action === "read" || action === "unread"
+                ? `mark thread as ${action}`
+                : `${action.replace(/-/g, " ")} thread`
+            toast.error(`Could not ${verb}`)
           })
           .finally(() => {
             setPendingAction(null)
           })
       } catch (error) {
         console.warn(`[thread-view] ${action} unavailable`, error)
+        const verb =
+          action === "read" || action === "unread"
+            ? `mark thread as ${action}`
+            : `${action.replace(/-/g, " ")} thread`
+        toast.error(`Could not ${verb}`)
         setPendingAction(null)
       }
     },
@@ -837,11 +879,20 @@ function ThreadViewContent({
         blockSenderEmail,
         action,
         applyToExisting
-      ).finally(() => {
-        setPendingAction(null)
-      })
+      )
+        .then((ok) => {
+          if (!ok) toast.error("Could not block sender")
+        })
+        .catch((error: unknown) => {
+          console.warn("[thread-view] block sender failed", error)
+          toast.error("Could not block sender")
+        })
+        .finally(() => {
+          setPendingAction(null)
+        })
     } catch (error) {
       console.warn("[thread-view] block sender unavailable", error)
+      toast.error("Could not block sender")
       setPendingAction(null)
     }
   }
@@ -850,6 +901,7 @@ function ThreadViewContent({
     if (state.loading) {
       return (
         <div
+          role="status"
           data-testid="thread-loading"
           className="p-8 text-center text-sm text-muted-foreground"
         >
@@ -872,7 +924,7 @@ function ThreadViewContent({
         <div className="mx-auto max-w-3xl pb-6">
           <h2
             data-testid="thread-subject"
-            className="px-6 pt-4 text-base font-semibold"
+            className="ui-selectable px-4 pt-4 text-base font-semibold"
           >
             {thread.subject || "(no subject)"}
           </h2>
@@ -939,7 +991,11 @@ function ThreadViewContent({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center p-2">
+      <div
+        role="toolbar"
+        aria-label="Thread actions"
+        className="flex h-12 shrink-0 items-center px-2"
+      >
         <div className="flex items-center gap-1">
           {isTauriRuntime() && (
             <DropdownMenu>
@@ -965,7 +1021,10 @@ function ThreadViewContent({
                       void printThread(threadId, {
                         kind: "message",
                         messageId: latest.id,
-                      }).catch(() => {})
+                      }).catch((error) => {
+                        console.warn("[thread-view] print message failed", error)
+                        toast.error("Could not open print preview")
+                      })
                     }
                   }}
                 >
@@ -974,7 +1033,10 @@ function ThreadViewContent({
                 <DropdownMenuItem
                   onClick={() => {
                     void printThread(threadId, { kind: "thread" }).catch(
-                      () => {}
+                      (error) => {
+                        console.warn("[thread-view] print thread failed", error)
+                        toast.error("Could not open print preview")
+                      }
                     )
                   }}
                 >
@@ -1039,11 +1101,15 @@ function ThreadViewContent({
               <span className="sr-only">Snooze</span>
             </Button>
           </SnoozeMenu>
-          <Separator orientation="vertical" className="mx-1 h-6" />
+          <Separator
+            orientation="vertical"
+            className="mx-1 h-5 data-vertical:self-center dark:bg-foreground/20"
+          />
           <Button
             variant="ghost"
             size="icon"
             data-testid="toolbar-star"
+            aria-pressed={isStarred}
             disabled={disabled}
             title={isStarred ? "Unstar thread" : "Star thread"}
             onClick={() => {
@@ -1092,6 +1158,7 @@ function ThreadViewContent({
             variant="ghost"
             size="icon"
             data-testid="toolbar-mute"
+            aria-pressed={isMuted}
             disabled={disabled}
             title={isMuted ? "Unmute thread" : "Mute thread"}
             onClick={() => toggleThreadState(isMuted ? "unmute" : "mute")}
@@ -1107,6 +1174,7 @@ function ThreadViewContent({
             variant="ghost"
             size="icon"
             data-testid="toolbar-pin"
+            aria-pressed={isPinned}
             disabled={disabled}
             title={isPinned ? "Unpin thread" : "Pin thread"}
             onClick={() => toggleThreadState(isPinned ? "unpin" : "pin")}
@@ -1120,6 +1188,7 @@ function ThreadViewContent({
             variant="ghost"
             size="icon"
             data-testid="toolbar-done"
+            aria-pressed={isDone}
             disabled={disabled}
             title={isDone ? "Mark not done" : "Mark done"}
             onClick={() => toggleThreadState(isDone ? "undone" : "done")}
@@ -1129,6 +1198,10 @@ function ThreadViewContent({
               {isDone ? "Mark not done" : "Mark done"}
             </span>
           </Button>
+          <Separator
+            orientation="vertical"
+            className="mx-1 h-5 data-vertical:self-center dark:bg-foreground/20"
+          />
           {/* Task 15.2: add the thread to the cross-account Todos list.
               Always clickable — a re-add is a benign move-to-bottom — but
               emphasized while the thread is already pending. */}
@@ -1290,6 +1363,7 @@ function ThreadViewContent({
               variant="ghost"
               size="icon"
               data-testid="toolbar-block-sender"
+              className="hover:text-destructive focus-visible:text-destructive"
               disabled={disabled}
               title="Block sender"
               onClick={() => {
@@ -1306,14 +1380,15 @@ function ThreadViewContent({
           {/* Task 7.6: same prefill path as the inline box, reply-all off. */}
           <Button
             variant="ghost"
-            size="icon"
+            size="sm"
             data-testid="toolbar-reply"
             disabled={disabled}
             title="Reply"
+            className="gap-1.5"
             onClick={() => openReplyComposer(false)}
           >
-            <Reply className="size-4" />
-            <span className="sr-only">Reply</span>
+            <Reply className="size-4" aria-hidden />
+            Reply
           </Button>
         </div>
       </div>
@@ -1498,7 +1573,7 @@ function InlineReply({
 
   if (!expanded) {
     return (
-      <div data-testid="reply-anchor" className="px-6 pb-4">
+      <div data-testid="reply-anchor" className="px-4 pb-4">
         <button
           type="button"
           data-testid="inline-reply-open"
@@ -1515,7 +1590,7 @@ function InlineReply({
   }
 
   return (
-    <div data-testid="reply-anchor" className="px-6 pb-4">
+    <div data-testid="reply-anchor" className="px-4 pb-4">
       <div
         data-testid="inline-reply-expanded"
         className="rounded-lg border border-border bg-muted/30 p-3"
@@ -1634,6 +1709,7 @@ function ThreadNotes({
     valueRef.current = value
   })
   const lastSavedRef = useRef<string | null>(initialNote)
+  const saveSeqRef = useRef(0)
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -1644,13 +1720,26 @@ function ThreadNotes({
     }
   }, [])
 
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const persist = useCallback(
     (text: string) => {
       if (text === lastSavedRef.current) return
+      const seq = ++saveSeqRef.current
       try {
         setThreadNote(getExecutor(), threadId, text)
           .then(() => {
+            if (seq !== saveSeqRef.current) return
             lastSavedRef.current = text
+            // Best-effort: the row indicator lives in the thread-list cache.
+            void refreshThreadList().catch(() => {})
+            if (!mountedRef.current) return
             onHasNoteChange(text.trim() !== "")
             setSavedRecently(true)
             if (savedTimerRef.current !== null) {
@@ -1658,17 +1747,18 @@ function ThreadNotes({
             }
             savedTimerRef.current = setTimeout(() => {
               savedTimerRef.current = null
-              setSavedRecently(false)
+              if (mountedRef.current) setSavedRecently(false)
             }, NOTE_SAVED_VISIBLE_MS)
           })
           .catch((error) => {
+            if (seq !== saveSeqRef.current) return
             console.warn("[thread-view] note save failed", error)
+            toast.error("Could not save note")
           })
-        // Best-effort: the row indicator lives in the thread-list cache.
-        void refreshThreadList().catch(() => {})
       } catch (error) {
         // getExecutor() throws outside Tauri (plain vite) — never crash.
         console.warn("[thread-view] note save unavailable", error)
+        toast.error("Could not save note")
       }
     },
     [threadId, onHasNoteChange]
@@ -1702,7 +1792,7 @@ function ThreadNotes({
   }
 
   return (
-    <div data-testid="thread-notes" className="px-6 pt-4">
+    <div data-testid="thread-notes" className="px-4 pt-4">
       <div className="rounded-lg border border-border bg-muted/30 p-3">
         <div className="mb-1.5 flex items-center gap-1.5">
           <StickyNote
@@ -1712,11 +1802,12 @@ function ThreadNotes({
           <span className="text-xs font-medium text-muted-foreground">
             Note
           </span>
-          <span className="text-xs text-muted-foreground/70">
+          <span className="text-xs text-muted-foreground">
             Private — stored only on this device
           </span>
           {savedRecently && (
             <span
+              role="status"
               data-testid="thread-note-saved"
               className="ml-auto text-xs text-muted-foreground"
             >
@@ -1889,7 +1980,7 @@ function ThreadSummaryPanel({
     state.messageIds.join("\n") !== currentMessageIds.join("\n")
 
   return (
-    <div data-testid="thread-summary" className="px-6 pt-4">
+    <div data-testid="thread-summary" className="px-4 pt-4">
       <div className="rounded-lg border border-border bg-muted/30 p-3">
         <div className="flex items-center gap-1.5">
           <ScrollText
@@ -1899,13 +1990,14 @@ function ThreadSummaryPanel({
           <button
             type="button"
             data-testid="thread-summary-toggle"
+            aria-expanded={!collapsed}
             className="text-xs font-medium text-muted-foreground hover:text-foreground"
             onClick={() => setCollapsed((value) => !value)}
           >
             AI summary
           </button>
           {state.phase === "shown" && (
-            <span className="min-w-0 truncate text-xs text-muted-foreground/70">
+            <span className="min-w-0 truncate text-xs text-muted-foreground">
               Generated by {state.model}
               {state.cached ? " · cached" : ""} — AI-generated, may be imperfect
             </span>
@@ -1928,6 +2020,7 @@ function ThreadSummaryPanel({
               variant="ghost"
               size="icon"
               className="size-6"
+              aria-expanded={!collapsed}
               title={collapsed ? "Expand summary" : "Collapse summary"}
               onClick={() => setCollapsed((value) => !value)}
             >
@@ -1944,6 +2037,7 @@ function ThreadSummaryPanel({
           <div className="pt-2">
             {state.phase === "loading" && (
               <div
+                role="status"
                 data-testid="thread-summary-loading"
                 className="text-sm text-muted-foreground"
               >
@@ -1963,7 +2057,7 @@ function ThreadSummaryPanel({
                 )}
                 <p
                   data-testid="thread-summary-text"
-                  className="text-sm whitespace-pre-wrap"
+                  className="ui-selectable text-sm whitespace-pre-wrap"
                 >
                   {state.summary}
                 </p>
@@ -1979,6 +2073,7 @@ function ThreadSummaryPanel({
             )}
             {state.phase === "error" && (
               <div
+                role="alert"
                 data-testid="thread-summary-error"
                 className="flex flex-col items-start gap-2"
               >
@@ -2043,7 +2138,11 @@ function markThreadReadOnOpen(
   threadId: string,
   unreadIds: Set<string>,
   guard: RefObject<Set<string>>,
-  onComplete: () => void
+  onComplete: () => void,
+  options?: {
+    isCancelled?: () => boolean
+    setCancel?: (cancel: (() => void) | null) => void
+  }
 ): void {
   if (unreadIds.size === 0) return
   const guardKey = `${accountId}:${threadId}`
@@ -2051,24 +2150,48 @@ function markThreadReadOnOpen(
   guard.current?.add(guardKey)
   void (async () => {
     // Preference read: a failed read keeps the historical behavior
-    // (fail toward marking read — the pre-1.4 semantics).
-    let enabled = true
+    // (fail toward marking read immediately).
+    let timing: MarkReadTiming = "immediate"
     try {
-      enabled = await getMarkReadOnOpen(executor)
+      timing = await getMarkReadTiming(executor)
     } catch (error) {
-      console.warn("[thread-view] mark-read-on-open preference read failed", error)
+      console.warn("[thread-view] mark-read timing preference read failed", error)
     }
-    if (!enabled) {
+    if (options?.isCancelled?.()) {
       guard.current?.delete(guardKey)
       return
     }
-    try {
-      await setThreadRead(executor, accountId, threadId, true)
-      await Promise.all([refreshThreadList(), refreshFolderIndicators()])
-      onComplete()
-    } catch (error) {
-      console.warn("[thread-view] mark-read-on-open failed", error)
+    if (timing === "never") {
       guard.current?.delete(guardKey)
+      return
     }
+    const apply = async (): Promise<void> => {
+      if (options?.isCancelled?.()) {
+        guard.current?.delete(guardKey)
+        return
+      }
+      try {
+        await setThreadRead(executor, accountId, threadId, true)
+        await Promise.all([refreshThreadList(), refreshFolderIndicators()])
+        onComplete()
+      } catch (error) {
+        console.warn("[thread-view] mark-read-on-open failed", error)
+        guard.current?.delete(guardKey)
+      }
+    }
+    const delayMs = timing === "2s" ? 2000 : timing === "5s" ? 5000 : 0
+    if (delayMs === 0) {
+      options?.setCancel?.(null)
+      await apply()
+      return
+    }
+    const timer = setTimeout(() => {
+      options?.setCancel?.(null)
+      void apply()
+    }, delayMs)
+    options?.setCancel?.(() => {
+      clearTimeout(timer)
+      guard.current?.delete(guardKey)
+    })
   })()
 }

@@ -115,10 +115,20 @@ export function criteriaFieldsFromQuery(query: string): {
     parsed.negatedTo.length ||
     parsed.negatedSubject.length ||
     parsed.negatedLabels.length ||
+    parsed.negatedFilename.length ||
+    parsed.negatedInScopes.length ||
+    parsed.negatedNewerThan.length ||
+    parsed.negatedOlderThan.length ||
+    parsed.negatedMessageIds.length ||
     parsed.negatedFlags.hasAttachment ||
     parsed.negatedFlags.isUnread ||
     parsed.negatedFlags.isStarred ||
     parsed.labels.length ||
+    parsed.filename.length ||
+    parsed.inScopes.length ||
+    parsed.newerThan.length ||
+    parsed.olderThan.length ||
+    parsed.messageIds.length ||
     parsed.isUnread ||
     parsed.isStarred ||
     parsed.larger.length > 1 ||

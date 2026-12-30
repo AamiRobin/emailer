@@ -2,6 +2,7 @@ use std::fmt;
 use std::future::Future;
 use std::time::Duration;
 
+use async_imap::extensions::idle::IdleResponse;
 use async_imap::types::{Capability, Fetch, Flag, Mailbox, Name, NameAttribute};
 use async_imap::{Client, Session};
 use futures::StreamExt;
@@ -450,6 +451,124 @@ pub async fn list_folders(session: &mut ImapSession) -> Result<Vec<ImapFolder>, 
 
     folders.sort_by_key(|a| a.name.to_lowercase());
     Ok(folders)
+}
+
+// ---------- IDLE (RFC 2177) ----------
+
+/// True when the capability list advertises IDLE.
+fn supports_idle(capabilities: &[String]) -> bool {
+    capabilities
+        .iter()
+        .any(|c| c.eq_ignore_ascii_case("IDLE"))
+}
+
+/// Resolve when the frontend cancels the wait (or drops the sender).
+async fn wait_for_cancel(cancel: &mut tokio::sync::watch::Receiver<bool>) {
+    if *cancel.borrow() {
+        return;
+    }
+    loop {
+        if cancel.changed().await.is_err() {
+            return;
+        }
+        if *cancel.borrow() {
+            return;
+        }
+    }
+}
+
+/// Hold an IMAP IDLE session on `mailbox` until the server announces a
+/// mailbox change, the wait window elapses, the caller cancels, or the
+/// server turns out not to support IDLE.
+///
+/// This is the push half of the sync story: the frontend runs one watcher
+/// per account with instant updates enabled and triggers a normal sync
+/// when this returns `Changed`. The wait always terminates via DONE (or a
+/// dropped connection on error), so the server never leaks an IDLE slot.
+pub async fn idle_wait(
+    params: &ImapParams,
+    mailbox: &str,
+    timeout_seconds: u64,
+    mut cancel: tokio::sync::watch::Receiver<bool>,
+) -> Result<IdleWaitStatus, String> {
+    require_folder_name(mailbox)?;
+    let mut session = connect(params).await?;
+
+    let capabilities = match with_timeout(
+        async {
+            session
+                .capabilities()
+                .await
+                .map_err(|e| format!("CAPABILITY failed: {e}"))
+        },
+        IMAP_CMD_TIMEOUT,
+        "CAPABILITY",
+    )
+    .await
+    {
+        Ok(caps) => capabilities_to_strings(caps),
+        Err(error) => {
+            logout(session).await;
+            return Err(error);
+        }
+    };
+    if !supports_idle(&capabilities) {
+        logout(session).await;
+        return Ok(IdleWaitStatus::Unsupported);
+    }
+
+    if let Err(error) = with_timeout(
+        async {
+            session
+                .select(mailbox)
+                .await
+                .map_err(|e| format!("SELECT {mailbox} failed: {e}"))
+        },
+        IMAP_CMD_TIMEOUT,
+        &format!("SELECT {mailbox}"),
+    )
+    .await
+    {
+        logout(session).await;
+        return Err(error);
+    }
+
+    let mut idle = session.idle();
+    match tokio::time::timeout(IMAP_CMD_TIMEOUT, idle.init()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(format!("IMAP IDLE failed for {mailbox}: {error}")),
+        Err(_) => {
+            return Err(format!(
+                "IMAP IDLE failed for {mailbox}: timed out after {}s",
+                IMAP_CMD_TIMEOUT.as_secs()
+            ));
+        }
+    }
+
+    let (wait_future, interrupt) =
+        idle.wait_with_timeout(Duration::from_secs(timeout_seconds.max(5)));
+    let outcome = tokio::select! {
+        result = wait_future => match result {
+            Ok(IdleResponse::NewData(_)) => Ok(IdleWaitStatus::Changed),
+            Ok(IdleResponse::Timeout) => Ok(IdleWaitStatus::Timeout),
+            Ok(IdleResponse::ManualInterrupt) => Ok(IdleWaitStatus::Cancelled),
+            Err(error) => Err(format!("IMAP IDLE wait failed: {error}")),
+        },
+        _ = wait_for_cancel(&mut cancel) => Ok(IdleWaitStatus::Cancelled),
+    };
+    drop(interrupt);
+
+    match outcome {
+        Ok(status) => {
+            match tokio::time::timeout(LOGOUT_TIMEOUT, idle.done()).await {
+                Ok(Ok(session)) => logout(session).await,
+                Ok(Err(error)) => log::warn!("IMAP IDLE DONE failed: {error}"),
+                Err(_) => log::warn!("IMAP IDLE DONE timed out"),
+            }
+            Ok(status)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 // ---------- Fetch ----------
@@ -1289,6 +1408,31 @@ fn bracket_message_id(id: &str) -> String {
     }
 }
 
+/// Normalize importance from the `Importance` and `X-Priority` headers
+/// (same rules as src/services/email/importance.ts): "high"/"low", the
+/// 1-2/4-5 X-Priority digits, or None for normal/unspecified.
+fn normalize_importance(
+    importance: Option<&str>,
+    x_priority: Option<&str>,
+) -> Option<String> {
+    if let Some(value) = importance {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "high" | "1" | "2" => return Some("high".to_string()),
+            "low" | "4" | "5" => return Some("low".to_string()),
+            "normal" | "3" => return None,
+            _ => {}
+        }
+    }
+    if let Some(value) = x_priority {
+        match value.trim().chars().next() {
+            Some('1') | Some('2') => return Some("high".to_string()),
+            Some('4') | Some('5') => return Some("low".to_string()),
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Parse a raw RFC 822 message into an [`ImapMessage`].
 ///
 /// `internal_date` (IMAP INTERNALDATE, unix seconds) is used as a fallback
@@ -1354,6 +1498,11 @@ pub(crate) fn parse_raw_message(
     };
     let list_unsubscribe = raw_header("List-Unsubscribe");
     let list_unsubscribe_post = raw_header("List-Unsubscribe-Post");
+    let disposition_notification_to = raw_header("Disposition-Notification-To");
+    let importance_header = raw_header("Importance");
+    let x_priority_header = raw_header("X-Priority");
+    let importance =
+        normalize_importance(importance_header.as_deref(), x_priority_header.as_deref());
 
     // Authentication-Results (task 2.1, design D10): parsed HERE at
     // ingestion, not at display time — the badge must render from the
@@ -1410,6 +1559,8 @@ pub(crate) fn parse_raw_message(
         references,
         list_unsubscribe,
         list_unsubscribe_post,
+        disposition_notification_to,
+        importance,
         auth_results,
         subject,
         from: addresses(message.from()),
@@ -1912,6 +2063,53 @@ mod tests {
             .expect("parse should succeed");
         assert_eq!(msg.list_unsubscribe, None);
         assert_eq!(msg.list_unsubscribe_post, None);
+        assert_eq!(msg.disposition_notification_to, None);
+    }
+
+    #[test]
+    fn parse_captures_importance_headers() {
+        let high = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "Importance: High\r\n",
+            "Subject: urgent\r\n",
+            "\r\n",
+            "body"
+        );
+        let msg = parse_raw_message(high.as_bytes(), 5, vec![], None)
+            .expect("parse should succeed");
+        assert_eq!(msg.importance.as_deref(), Some("high"));
+
+        let low = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "X-Priority: 5 (Lowest)\r\n",
+            "Subject: fyi\r\n",
+            "\r\n",
+            "body"
+        );
+        let msg = parse_raw_message(low.as_bytes(), 6, vec![], None)
+            .expect("parse should succeed");
+        assert_eq!(msg.importance.as_deref(), Some("low"));
+
+        let normal = parse_raw_message(b"X-Priority: 3\r\nSubject: plain\r\n\r\nbody", 7, vec![], None)
+            .expect("parse should succeed");
+        assert_eq!(normal.importance, None);
+    }
+
+    #[test]
+    fn parse_captures_disposition_notification_to_header() {
+        let raw = concat!(
+            "From: Alice <alice@example.com>\r\n",
+            "Disposition-Notification-To: Alice <alice@example.com>\r\n",
+            "Subject: receipt please\r\n",
+            "\r\n",
+            "body"
+        );
+        let msg = parse_raw_message(raw.as_bytes(), 4, vec![], None)
+            .expect("parse should succeed");
+        assert_eq!(
+            msg.disposition_notification_to.as_deref(),
+            Some("Alice <alice@example.com>")
+        );
     }
 
     #[test]
@@ -2101,5 +2299,200 @@ mod tests {
         assert!(format_flags_for_store(&flags(&["Seen ok"])).is_err());
         assert!(format_flags_for_store(&flags(&["a\"b", "\\Seen"])).is_err());
         assert!(format_flags_for_store(&flags(&["\\Seen", "x\r\ny"])).is_err());
+    }
+
+    #[test]
+    fn idle_capability_detection() {
+        assert!(supports_idle(&["IMAP4rev1".into(), "IDLE".into()]));
+        assert!(supports_idle(&["idle".into()]));
+        assert!(!supports_idle(&["IMAP4rev1".into(), "IDLEX".into()]));
+        assert!(!supports_idle(&[]));
+    }
+
+    async fn spawn_mock_imap(
+        supports_idle: bool,
+        announce_change: bool,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let (read_half, mut write_half) = stream.into_split();
+            let mut reader = BufReader::new(read_half);
+            write_half.write_all(b"* OK mock ready\r\n").await.unwrap();
+            let mut line = String::new();
+            let mut announced = false;
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).await.unwrap() == 0 {
+                    break;
+                }
+                let trimmed = line.trim_end_matches(['\r', '\n']);
+                if trimmed.eq_ignore_ascii_case("DONE") {
+                    continue;
+                }
+                let mut parts = trimmed.splitn(2, ' ');
+                let tag = parts.next().unwrap_or("").to_string();
+                let rest = parts.next().unwrap_or("");
+                let command = rest
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                match command.as_str() {
+                    "CAPABILITY" => {
+                        let caps = if supports_idle {
+                            "* CAPABILITY IMAP4rev1 IDLE\r\n"
+                        } else {
+                            "* CAPABILITY IMAP4rev1\r\n"
+                        };
+                        write_half
+                            .write_all(
+                                format!("{caps}{tag} OK CAPABILITY completed\r\n")
+                                    .as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                    }
+                    "LOGIN" => {
+                        write_half
+                            .write_all(format!("{tag} OK LOGIN completed\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                    "SELECT" => {
+                        write_half
+                            .write_all(
+                                format!(
+                                    "* 3 EXISTS\r\n* 0 RECENT\r\n\
+                                     * OK [UIDVALIDITY 1] valid\r\n\
+                                     * OK [UIDNEXT 4] next\r\n\
+                                     {tag} OK [READ-WRITE] SELECT completed\r\n"
+                                )
+                                .as_bytes(),
+                            )
+                            .await
+                            .unwrap();
+                    }
+                    "IDLE" => {
+                        write_half.write_all(b"+ idling\r\n").await.unwrap();
+                        if announce_change && !announced {
+                            announced = true;
+                            tokio::time::sleep(Duration::from_millis(25)).await;
+                            let _ = write_half.write_all(b"* 4 EXISTS\r\n").await;
+                        }
+                        loop {
+                            line.clear();
+                            if reader.read_line(&mut line).await.unwrap() == 0 {
+                                return;
+                            }
+                            let inner = line.trim();
+                            if inner.eq_ignore_ascii_case("DONE") {
+                                write_half
+                                    .write_all(
+                                        format!("{tag} OK IDLE terminated\r\n")
+                                            .as_bytes(),
+                                    )
+                                    .await
+                                    .unwrap();
+                                break;
+                            }
+                            if inner.to_ascii_uppercase().starts_with("LOGOUT") {
+                                write_half.write_all(b"* BYE\r\n").await.unwrap();
+                                write_half
+                                    .write_all(
+                                        format!("{tag} OK LOGOUT completed\r\n")
+                                            .as_bytes(),
+                                    )
+                                    .await
+                                    .unwrap();
+                                return;
+                            }
+                        }
+                    }
+                    "LOGOUT" => {
+                        write_half.write_all(b"* BYE\r\n").await.unwrap();
+                        write_half
+                            .write_all(format!("{tag} OK LOGOUT completed\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                        break;
+                    }
+                    _ => {
+                        write_half
+                            .write_all(format!("{tag} BAD unknown\r\n").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        (port, handle)
+    }
+
+    fn idle_test_params(port: u16) -> ImapParams {
+        ImapParams {
+            host: "127.0.0.1".to_string(),
+            port,
+            security: Security::None,
+            username: "user@example.com".to_string(),
+            password: "secret".to_string(),
+            accept_invalid_certs: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn idle_wait_reports_changed_when_the_server_announces_mail() {
+        let (port, server) = spawn_mock_imap(true, true).await;
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let status = tokio::time::timeout(
+            Duration::from_secs(5),
+            idle_wait(&idle_test_params(port), "INBOX", 30, cancel_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(status, IdleWaitStatus::Changed);
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_wait_reports_unsupported_when_idle_is_missing() {
+        let (port, server) = spawn_mock_imap(false, false).await;
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let status = tokio::time::timeout(
+            Duration::from_secs(5),
+            idle_wait(&idle_test_params(port), "INBOX", 30, cancel_rx),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(status, IdleWaitStatus::Unsupported);
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn idle_wait_stops_on_cancel_and_sends_done() {
+        let (port, server) = spawn_mock_imap(true, false).await;
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let cancel = async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = cancel_tx.send(true);
+        };
+        let params = idle_test_params(port);
+        let wait = idle_wait(&params, "INBOX", 30, cancel_rx);
+        let (result, _) = tokio::join!(wait, cancel);
+        assert_eq!(result.unwrap(), IdleWaitStatus::Cancelled);
+        tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .unwrap()
+            .unwrap();
     }
 }

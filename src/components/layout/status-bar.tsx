@@ -15,15 +15,27 @@ export function StatusBar() {
   return (
     <footer
       data-testid="status-bar"
-      className="flex h-7 shrink-0 items-center justify-between gap-2 border-t bg-sidebar px-3 text-xs text-muted-foreground"
+      className="grid h-7 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 border-t bg-sidebar px-3 text-xs text-muted-foreground"
     >
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 justify-self-start">
         {activeAccount && (
           <SyncIndicator accountId={activeAccount.id} className="min-w-0" />
         )}
         <PendingOpsBadge />
       </div>
-      <span className="shrink-0 tabular-nums">v{__APP_VERSION__}</span>
+      <div className="flex items-center justify-self-center">
+        {import.meta.env.MODE === "mock" && (
+          <span
+            role="note"
+            className="shrink-0 truncate rounded-full border border-warning/30 bg-warning-surface px-2.5 py-px text-[11px] font-medium tracking-wide text-warning"
+          >
+            MOCK DATA — not connected
+          </span>
+        )}
+      </div>
+      <span className="shrink-0 justify-self-end tabular-nums">
+        v{__APP_VERSION__}
+      </span>
     </footer>
   )
 }

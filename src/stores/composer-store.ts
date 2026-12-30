@@ -7,7 +7,10 @@ import {
   getAttachmentBytes,
 } from "@/components/composer/attachment-bytes"
 import { bytesToBase64, htmlToText } from "@/services/email/mime-builder"
-import type { OutgoingAttachment } from "@/services/email/types"
+import type {
+  EmailImportance,
+  OutgoingAttachment,
+} from "@/services/email/types"
 import type { SendComposerDraftArgs } from "@/services/composer/send"
 import {
   clampSendDelaySeconds,
@@ -153,6 +156,10 @@ export interface ComposerSendPayload {
   htmlBody: string
   textBody: string
   attachments?: OutgoingAttachment[]
+  /** Request a read receipt (RFC 8098) for this message; omitted when off. */
+  requestReadReceipt?: boolean
+  /** High/low importance; omitted for normal. */
+  importance?: EmailImportance
 }
 
 /**
@@ -186,6 +193,11 @@ export interface UndoSendSnapshot {
    * defaulting to off. */
   pgpSign?: boolean
   pgpEncrypt?: boolean
+  /** Per-message read-receipt request at window start; optional so older
+   * snapshots stay valid (defaults off). */
+  requestReadReceipt?: boolean
+  /** Importance selection at window start; optional (defaults "normal"). */
+  importance?: "normal" | EmailImportance
   /** The signature selection at window start (fix 3); optional for the
    * same reason — a cancel restores it, defaulting to "No signature". */
   signatureSelection?: string | null
@@ -252,6 +264,11 @@ interface ComposerState {
    */
   pgpSign: boolean
   pgpEncrypt: boolean
+  /** Request an RFC 8098 read receipt for this message (not persisted in
+   * local_drafts — same per-message lifecycle as the PGP toggles). */
+  requestReadReceipt: boolean
+  /** High / normal / low importance (Importance + X-Priority headers). */
+  importance: "normal" | EmailImportance
 
   /**
    * The per-message signature selection (composer batch C1, fix 3): the
@@ -301,6 +318,13 @@ interface ComposerState {
   setTo: (recipients: Recipient[]) => void
   setCc: (recipients: Recipient[]) => void
   setBcc: (recipients: Recipient[]) => void
+  /**
+   * Merge an account's automatic Cc/Bcc defaults into the current draft:
+   * addresses already present in To/Cc/Bcc (case-insensitive) are skipped,
+   * new copies are appended, and the Cc/Bcc rows reveal themselves when
+   * they gain a recipient.
+   */
+  addAutoCopies: (autoCc: Recipient[], autoBcc: Recipient[]) => void
   setSubject: (subject: string) => void
   setHtml: (html: string) => void
   toggleCc: () => void
@@ -324,6 +348,8 @@ interface ComposerState {
   /** Flip the per-message PGP sign / encrypt toggles (task 18.5). */
   togglePgpSign: () => void
   togglePgpEncrypt: () => void
+  toggleRequestReadReceipt: () => void
+  setImportance: (importance: "normal" | EmailImportance) => void
   /**
    * Start the pre-send undo window (design D3): stores the snapshot, arms
    * the cancellable countdown via sendWithUndoDelay and closes the
@@ -362,6 +388,8 @@ interface InitialDraft {
   fromAlias: FromAliasSelection | null
   pgpSign: boolean
   pgpEncrypt: boolean
+  requestReadReceipt: boolean
+  importance: "normal" | EmailImportance
   signatureSelection: string | null
   attachmentNotice: string | null
 }
@@ -383,6 +411,8 @@ const INITIAL: InitialDraft = {
   fromAlias: null,
   pgpSign: false,
   pgpEncrypt: false,
+  requestReadReceipt: false,
+  importance: "normal",
   signatureSelection: null,
   attachmentNotice: null,
 }
@@ -447,6 +477,8 @@ function restoreSnapshot(snapshot: UndoSendSnapshot): Partial<ComposerState> {
     fromAlias: snapshot.fromAlias,
     pgpSign: snapshot.pgpSign ?? false,
     pgpEncrypt: snapshot.pgpEncrypt ?? false,
+    requestReadReceipt: snapshot.requestReadReceipt ?? false,
+    importance: snapshot.importance ?? "normal",
     signatureSelection: snapshot.signatureSelection ?? null,
   }
 }
@@ -487,6 +519,38 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
   setTo: (to) => set({ to }),
   setCc: (cc) => set({ cc }),
   setBcc: (bcc) => set({ bcc }),
+
+  addAutoCopies: (autoCc, autoBcc) =>
+    set((state) => {
+      const seen = new Set(
+        [...state.to, ...state.cc, ...state.bcc]
+          .map((recipient) => recipient.email.trim().toLowerCase())
+          .filter((email) => email !== "")
+      )
+      const addedCc: Recipient[] = []
+      for (const recipient of autoCc) {
+        const email = recipient.email.trim()
+        const key = email.toLowerCase()
+        if (!email || seen.has(key)) continue
+        seen.add(key)
+        addedCc.push({ ...recipient, email })
+      }
+      const addedBcc: Recipient[] = []
+      for (const recipient of autoBcc) {
+        const email = recipient.email.trim()
+        const key = email.toLowerCase()
+        if (!email || seen.has(key)) continue
+        seen.add(key)
+        addedBcc.push({ ...recipient, email })
+      }
+      if (addedCc.length === 0 && addedBcc.length === 0) return {}
+      return {
+        cc: [...state.cc, ...addedCc],
+        bcc: [...state.bcc, ...addedBcc],
+        showCc: state.showCc || addedCc.length > 0,
+        showBcc: state.showBcc || addedBcc.length > 0,
+      }
+    }),
   setSubject: (subject) => set({ subject }),
   setHtml: (html) => set({ html }),
 
@@ -515,6 +579,9 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
 
   togglePgpSign: () => set((state) => ({ pgpSign: !state.pgpSign })),
   togglePgpEncrypt: () => set((state) => ({ pgpEncrypt: !state.pgpEncrypt })),
+  toggleRequestReadReceipt: () =>
+    set((state) => ({ requestReadReceipt: !state.requestReadReceipt })),
+  setImportance: (importance) => set({ importance }),
 
   beginUndoWindow: ({ snapshot, sendArgs, delaySeconds }) => {
     const totalSeconds = clampSendDelaySeconds(delaySeconds)
@@ -639,8 +706,16 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
  * is skipped so a send can never carry an empty/broken attachment part.
  */
 export function getComposerPayload(): ComposerSendPayload {
-  const { to, cc, bcc, subject, html, attachments } =
-    useComposerStore.getState()
+  const {
+    to,
+    cc,
+    bcc,
+    subject,
+    html,
+    attachments,
+    requestReadReceipt,
+    importance,
+  } = useComposerStore.getState()
   const payload: ComposerSendPayload = {
     to,
     cc,
@@ -648,6 +723,8 @@ export function getComposerPayload(): ComposerSendPayload {
     subject,
     htmlBody: html,
     textBody: htmlToText(html),
+    ...(requestReadReceipt ? { requestReadReceipt: true } : {}),
+    ...(importance !== "normal" ? { importance } : {}),
   }
   const outgoing: OutgoingAttachment[] = []
   for (const attachment of attachments) {

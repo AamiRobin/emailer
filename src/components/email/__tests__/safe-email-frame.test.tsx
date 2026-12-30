@@ -1,7 +1,8 @@
-import { act, cleanup, render } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import {
+  EMAILER_LINK_MESSAGE_TYPE,
   EMAILER_RESIZE_MESSAGE_TYPE,
   MIN_EMAIL_FRAME_HEIGHT,
   SafeEmailFrame,
@@ -133,6 +134,89 @@ describe("SafeEmailFrame", () => {
     unmount()
     expect(removeSpy).toHaveBeenCalledWith("message", expect.any(Function))
     removeSpy.mockRestore()
+  })
+
+  it("opens a safe link with tracking parameters removed via the opener", () => {
+    const openUrl = vi.fn()
+    render(<SafeEmailFrame html="<p>Hi</p>" openUrl={openUrl} />)
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "click",
+      href: "https://example.com/a?utm_source=x&q=1",
+      text: "Read",
+    })
+    expect(openUrl).toHaveBeenCalledWith("https://example.com/a?q=1")
+    expect(screen.queryByRole("dialog")).toBeNull()
+  })
+
+  it("asks before opening a link whose text names another site", async () => {
+    const openUrl = vi.fn()
+    render(<SafeEmailFrame html="<p>Hi</p>" openUrl={openUrl} />)
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "click",
+      href: "https://evil.example/pay",
+      text: "https://bank.example/login",
+    })
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(
+      await screen.findByText("This link goes somewhere else")
+    ).toBeTruthy()
+    expect(screen.getByTestId("link-confirm-destination").textContent).toBe(
+      "evil.example/pay"
+    )
+    fireEvent.click(screen.getByTestId("link-confirm-open"))
+    expect(openUrl).toHaveBeenCalledWith("https://evil.example/pay")
+  })
+
+  it("cancelling the confirmation opens nothing", async () => {
+    const openUrl = vi.fn()
+    render(<SafeEmailFrame html="<p>Hi</p>" openUrl={openUrl} />)
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "click",
+      href: "https://xn--80ak6aa92e.com/",
+      text: "Account",
+    })
+    expect(
+      await screen.findByText("Check this international address")
+    ).toBeTruthy()
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(openUrl).not.toHaveBeenCalled()
+  })
+
+  it("blocks unsupported link schemes without offering to open them", async () => {
+    const openUrl = vi.fn()
+    render(<SafeEmailFrame html="<p>Hi</p>" openUrl={openUrl} />)
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "click",
+      href: "javascript:alert(1)",
+      text: "Click",
+    })
+    expect(await screen.findByText("Link blocked")).toBeTruthy()
+    expect(screen.queryByTestId("link-confirm-open")).toBeNull()
+    expect(openUrl).not.toHaveBeenCalled()
+  })
+
+  it("shows a cleaned destination preview on hover and clears it on leave", () => {
+    render(<SafeEmailFrame html="<p>Hi</p>" />)
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "hover",
+      href: "https://example.com/a?utm_source=x&q=1",
+      text: "Read",
+    })
+    expect(screen.getByTestId("link-destination").textContent).toBe(
+      "example.com/a?q=1"
+    )
+    postFromSource(getFrame().contentWindow, {
+      type: EMAILER_LINK_MESSAGE_TYPE,
+      kind: "leave",
+      href: "https://example.com/a?utm_source=x&q=1",
+      text: "Read",
+    })
+    expect(screen.queryByTestId("link-destination")).toBeNull()
   })
 
   it("resets to the floor and swaps content when the html prop changes", () => {

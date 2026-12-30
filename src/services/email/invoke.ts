@@ -74,6 +74,10 @@ export interface ImapMessage {
   listUnsubscribe?: string | null
   /** `List-Unsubscribe-Post` value, verbatim; null when absent. */
   listUnsubscribePost?: string | null
+  /** `Disposition-Notification-To` value, verbatim; null when absent. */
+  dispositionNotificationTo?: string | null
+  /** 'high' | 'low' parsed from Importance / X-Priority; null when normal. */
+  importance?: string | null
   /**
    * Consolidated SPF/DKIM/DMARC verdicts from the message's
    * Authentication-Results headers (task 2.1, design D10) — compact
@@ -265,6 +269,36 @@ export function imapAppend(
   return invoke("imap_append", { params, folder, message, flags })
 }
 
+/** Mirrors imap::types::IdleWaitStatus. */
+export type IdleWaitStatus =
+  | "changed"
+  | "timeout"
+  | "cancelled"
+  | "unsupported"
+
+/**
+ * Hold an IMAP IDLE connection until the server announces a mailbox
+ * change (or timeout / cancel / unsupported). The Rust command keeps one
+ * cancellation channel per account id; `imapIdleCancel` signals it.
+ */
+export function imapIdleWait(
+  params: ImapParams,
+  accountId: string,
+  folder?: string,
+  timeoutSeconds?: number
+): Promise<IdleWaitStatus> {
+  return invoke("imap_idle_wait", {
+    params,
+    accountId,
+    folder,
+    timeoutSeconds,
+  })
+}
+
+export function imapIdleCancel(accountId: string): Promise<void> {
+  return invoke("imap_idle_cancel", { accountId })
+}
+
 // ---- SMTP commands ----
 
 /**
@@ -343,6 +377,10 @@ export interface ParsedEml {
   listUnsubscribe?: string | null
   /** `List-Unsubscribe-Post` value, verbatim; null when absent. */
   listUnsubscribePost?: string | null
+  /** `Disposition-Notification-To` value, verbatim; null when absent. */
+  dispositionNotificationTo?: string | null
+  /** 'high' | 'low'; null when normal. */
+  importance?: string | null
   subject?: string | null
   from: ImapAddress[]
   to: ImapAddress[]

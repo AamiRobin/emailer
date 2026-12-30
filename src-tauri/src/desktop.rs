@@ -70,7 +70,7 @@ impl DesktopState {
         *self
             .close_action
             .lock()
-            .expect("close_action mutex poisoned")
+            .unwrap_or_else(|e| e.into_inner())
             .get_or_insert(CloseAction::Quit)
     }
 }
@@ -288,10 +288,20 @@ pub fn mailto_set_default(
         if enabled {
             default_handler::set_handler("mailto", &bundle_id);
         } else {
-            default_handler::set_handler(
-                "mailto",
-                restore_to.as_deref().unwrap_or(MACOS_FALLBACK_MAIL),
-            );
+            let target = restore_to
+                .as_deref()
+                .filter(|id| {
+                    !id.is_empty()
+                        && id.len() <= 255
+                        && !id.starts_with('.')
+                        && !id.ends_with('.')
+                        && !id.contains("..")
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+                })
+                .unwrap_or(MACOS_FALLBACK_MAIL);
+            default_handler::set_handler("mailto", target);
         }
         Ok(())
     }
@@ -331,7 +341,7 @@ pub fn apply_global_compose_shortcut<R: Runtime>(
     let mut current = state
         .compose_shortcut
         .lock()
-        .expect("compose_shortcut mutex poisoned");
+        .unwrap_or_else(|e| e.into_inner());
 
     // Clearing replaces the registration; a rebind first drops the old
     // accelerator so the OS frees the keystroke immediately.
@@ -546,7 +556,7 @@ pub fn set_close_action(
     *state
         .close_action
         .lock()
-        .expect("close_action mutex poisoned") = Some(parsed);
+        .unwrap_or_else(|e| e.into_inner()) = Some(parsed);
     Ok(())
 }
 

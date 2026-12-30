@@ -894,9 +894,11 @@ describe("ingestion hook", () => {
       isRead: true,
       isFlagged: true,
       hasAttachments: true,
+      messageIdHeader: "<m5@x.com>",
+      attachments: [{ id: "att-1", filename: "report.pdf" }],
       sizeEstimate: 4096,
     }
-    expect(ingestionEventFromInput(input, ["INBOX"])).toEqual({
+    expect(ingestionEventFromInput(input, ["INBOX"], ["inbox"])).toEqual({
       messageRowId: "m-row",
       threadId: "t-row",
       fromAddress: "a@x.com",
@@ -911,6 +913,9 @@ describe("ingestion hook", () => {
       isRead: true,
       isStarred: true,
       hasAttachments: true,
+      attachmentNames: ["report.pdf"],
+      messageIdHeader: "<m5@x.com>",
+      specialUses: ["inbox"],
       sizeEstimate: 4096,
       threadHasUserMessage: false,
       isMailingList: false,

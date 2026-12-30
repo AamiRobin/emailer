@@ -11,6 +11,7 @@ import { findLabelsBySpecialUse } from "../db/labels"
 import { getMessage } from "../db/messages"
 import { getExecutor } from "../db/executor"
 import { renderPlainTextAsHtml, sanitizeEmailHtml } from "../renderer"
+import { applyAutoCopiesToComposer } from "./auto-copies"
 
 /**
  * Send again (batch C3): re-open a SENT message as a brand-new draft. The
@@ -179,6 +180,7 @@ export async function openSendAgainForMessage(
           ? renderPlainTextAsHtml(message.body_text)
           : ""
     )
+    applyAutoCopiesToComposer(message.account_id)
     if (restored.length > 0) {
       for (const attachment of restored) {
         setAttachmentBytes(attachment.id, attachment.bytes)

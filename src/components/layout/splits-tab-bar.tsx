@@ -135,6 +135,8 @@ function CategoryTab({
       type="button"
       role="tab"
       aria-selected={active}
+      aria-controls="mailbox-thread-list"
+      tabIndex={active ? 0 : -1}
       data-testid="category-tab"
       data-category={category}
       title={`${label} — ${total} ${total === 1 ? "thread" : "threads"}`}
@@ -210,6 +212,7 @@ function SplitTabMenu({ split }: { split: SplitConfig }) {
           <button
             type="button"
             aria-label={`Options for split ${split.name}`}
+            title={`Options for split ${split.name}`}
             className={buttonVariants({ variant: "ghost", size: "icon-sm" })}
           >
             <EllipsisVertical className="size-3.5 text-muted-foreground" />
@@ -259,49 +262,48 @@ function SplitTabMenu({ split }: { split: SplitConfig }) {
 function SplitTab({
   split,
   active,
+  tabbable,
   count,
 }: {
   split: SplitConfig
   active: boolean
+  tabbable: boolean
   count: number
 }) {
   return (
-    <div
+    <button
+      type="button"
+      role="tab"
+      aria-selected={active}
+      aria-controls="mailbox-thread-list"
+      tabIndex={tabbable ? 0 : -1}
       data-split-tab={split.name}
       data-active={active ? "true" : "false"}
+      title={`${split.name} — ${split.query}`}
+      data-testid="split-tab"
       className={cn(
-        "flex min-w-0 items-center rounded-md",
+        "flex min-w-0 items-center gap-1.5 rounded-md py-1 ps-2.5 pe-2 text-sm",
         active ? "bg-muted text-foreground" : "hover:bg-accent/50"
       )}
+      onClick={() => {
+        if (active) {
+          void leaveSplit()
+        } else {
+          void enterSplit(split)
+        }
+      }}
     >
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active}
-        title={`${split.name} — ${split.query}`}
-        data-testid="split-tab"
-        className="flex min-w-0 items-center gap-1.5 py-1 ps-2.5 text-sm"
-        onClick={() => {
-          if (active) {
-            void leaveSplit()
-          } else {
-            void enterSplit(split)
-          }
-        }}
+      <span className="max-w-40 truncate">{split.name}</span>
+      <span
+        data-testid="split-tab-count"
+        className={cn(
+          "rounded-full px-1.5 text-xs font-medium text-muted-foreground tabular-nums",
+          active ? "bg-background" : "bg-muted"
+        )}
       >
-        <span className="max-w-40 truncate">{split.name}</span>
-        <span
-          data-testid="split-tab-count"
-          className={cn(
-            "rounded-full px-1.5 text-xs font-medium text-muted-foreground tabular-nums",
-            active ? "bg-background" : "bg-muted"
-          )}
-        >
-          {count}
-        </span>
-      </button>
-      <SplitTabMenu split={split} />
-    </div>
+        {count}
+      </span>
+    </button>
   )
 }
 
@@ -323,9 +325,19 @@ function CreateSplitDialog({
     () => accounts.filter((account) => account.status === "active"),
     [accounts]
   )
+  const ALL_ACCOUNTS_VALUE = "__all__"
+  const accountItems = useMemo(() => {
+    const map: Record<string, string> = {
+      [ALL_ACCOUNTS_VALUE]: "All accounts",
+    }
+    for (const account of activeAccounts) {
+      map[account.id] = account.email
+    }
+    return map
+  }, [activeAccounts])
   const [name, setName] = useState("")
   const [query, setQuery] = useState(initialQuery)
-  const [accountId, setAccountId] = useState("")
+  const [accountId, setAccountId] = useState(ALL_ACCOUNTS_VALUE)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -336,7 +348,7 @@ function CreateSplitDialog({
     const outcome = await createSplitWithToast({
       name,
       query,
-      accountId: accountId || null,
+      accountId: accountId === ALL_ACCOUNTS_VALUE ? null : accountId,
     })
     if (outcome.ok) {
       onOpenChange(false)
@@ -391,14 +403,17 @@ function CreateSplitDialog({
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="split-account">Account</Label>
             <Select
+              items={accountItems}
               value={accountId}
-              onValueChange={(value) => setAccountId(String(value))}
+              onValueChange={(value) => {
+                if (typeof value === "string") setAccountId(value)
+              }}
             >
               <SelectTrigger id="split-account" className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All accounts</SelectItem>
+                <SelectItem value={ALL_ACCOUNTS_VALUE}>All accounts</SelectItem>
                 {activeAccounts.map((account) => (
                   <SelectItem key={account.id} value={account.id}>
                     {account.email}
@@ -523,54 +538,121 @@ export function SplitsTabBar() {
   return (
     <>
       <div
-        role="tablist"
-        aria-label="Mailbox tabs"
         data-testid="splits-tab-bar"
-        className="flex items-center gap-0.5 border-b px-2 pb-1"
+        className="flex items-center gap-1 border-b px-2 pb-1.5"
       >
-        {/* Category tabs (task 3.5): ordered FIRST, before the splits, per
-            the spec — rendered only while the row is enabled. */}
-        {categoriesEnabled && (
-          <>
-            {CATEGORIES.map((category) => (
-              <CategoryTab
-                key={category}
-                category={category}
-                active={
-                  activeCategory === null
-                    ? category === "primary"
-                    : activeCategory === category
-                }
-                unread={categoryCounts[category]?.unread ?? 0}
-                total={categoryCounts[category]?.total ?? 0}
-              />
-            ))}
-            <CategoryTabsMenu />
-          </>
+        {(categoriesEnabled || visible.length > 0) && (
+          <div
+            role="tablist"
+            aria-label="Mailbox tabs"
+            className="flex min-w-0 items-center gap-0.5 overflow-x-auto"
+            onKeyDown={(event) => {
+              if (
+                event.key !== "ArrowRight" &&
+                event.key !== "ArrowLeft" &&
+                event.key !== "Home" &&
+                event.key !== "End"
+              ) {
+                return
+              }
+              const tabs = Array.from(
+                event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                  '[role="tab"]'
+                )
+              )
+              if (tabs.length === 0) return
+              const current = tabs.indexOf(
+                document.activeElement as HTMLButtonElement
+              )
+              event.preventDefault()
+              const next =
+                event.key === "Home"
+                  ? 0
+                  : event.key === "End"
+                    ? tabs.length - 1
+                    : event.key === "ArrowRight"
+                      ? current === -1
+                        ? 0
+                        : (current + 1) % tabs.length
+                      : current <= 0
+                        ? tabs.length - 1
+                        : current - 1
+              tabs[next]?.focus()
+            }}
+          >
+            {/* Category tabs (task 3.5): ordered FIRST, before the splits, per
+                the spec — rendered only while the row is enabled. */}
+            {categoriesEnabled &&
+              CATEGORIES.map((category) => {
+                const splitActive =
+                  listScope?.kind === "split" &&
+                  visible.some((s) => s.name === listScope.name)
+                return (
+                  <CategoryTab
+                    key={category}
+                    category={category}
+                    active={
+                      !splitActive &&
+                      (activeCategory === null
+                        ? category === "primary"
+                        : activeCategory === category)
+                    }
+                    unread={categoryCounts[category]?.unread ?? 0}
+                    total={categoryCounts[category]?.total ?? 0}
+                  />
+                )
+              })}
+            {visible.map((split, index) => {
+              const active =
+                listScope?.kind === "split" && listScope.name === split.name
+              const anyActive =
+                categoriesEnabled ||
+                visible.some(
+                  (s) => listScope?.kind === "split" && listScope.name === s.name
+                )
+              return (
+                <SplitTab
+                  key={split.id}
+                  split={split}
+                  active={active}
+                  tabbable={active || (!anyActive && index === 0)}
+                  count={counts[split.id] ?? 0}
+                />
+              )
+            })}
+          </div>
         )}
-        {visible.map((split) => {
-          const active =
-            listScope?.kind === "split" && listScope.name === split.name
-          return (
-            <SplitTab
-              key={split.id}
-              split={split}
-              active={active}
-              count={counts[split.id] ?? 0}
-            />
-          )
-        })}
+        {visible.length > 0 && (
+          <div className="flex shrink-0 items-center">
+            {visible.map((split) => (
+              <SplitTabMenu key={`menu-${split.id}`} split={split} />
+            ))}
+          </div>
+        )}
+        {categoriesEnabled && <CategoryTabsMenu />}
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Split options"
-                title="New split"
-              >
-                <CirclePlus />
-              </Button>
+              !categoriesEnabled && visible.length === 0 ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label="New split options"
+                  className="h-7 gap-1 pl-0 pr-2 text-xs text-muted-foreground hover:text-foreground"
+                >
+                  <CirclePlus className="size-3.5" aria-hidden />
+                  New split
+                </Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Split options"
+                  title="New split"
+                >
+                  <CirclePlus />
+                </Button>
+              )
             }
           />
           <DropdownMenuContent align="start">

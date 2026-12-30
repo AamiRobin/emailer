@@ -4,7 +4,8 @@ import { parseContacts, serializeContacts } from "../db/messages"
 import { getAccount } from "../db/accounts"
 import { deleteDraftAttachmentBytes } from "./draft-attachments"
 import { buildMimeMessage } from "../email/mime-builder"
-import type { ServerDraftRef } from "../email/types"
+import { normalizeImportance } from "../email/importance"
+import type { EmailImportance, ServerDraftRef } from "../email/types"
 import { enqueueDraftDelete, enqueueDraftUpsert } from "../queue/operation"
 
 /**
@@ -92,6 +93,8 @@ export interface DraftInput {
   inReplyTo?: string
   /** local thread of the message being replied to / forwarded */
   threadId?: string
+  /** 'high' | 'low'; omitted for normal. */
+  importance?: EmailImportance
 }
 
 export interface SaveDraftArgs {
@@ -125,6 +128,8 @@ export interface DraftRecord {
   attachments: DraftAttachment[]
   inReplyTo: string | null
   threadId: string | null
+  /** High/low importance carried across draft resume; undefined = normal. */
+  importance?: EmailImportance
   /**
    * The server mirror pointer (migration v5), or null when the draft has
    * never been mirrored. Set by the queue's draft executor after a
@@ -148,6 +153,7 @@ interface DraftRow {
   attachments_json: string | null
   in_reply_to: string | null
   thread_id: string | null
+  importance?: string | null
   server_draft_ref: string | null
   created_at: number
   updated_at: number
@@ -236,6 +242,9 @@ function toRecord(row: DraftRow): DraftRecord {
     attachments: parseAttachments(row.attachments_json),
     inReplyTo: row.in_reply_to,
     threadId: row.thread_id,
+    ...(normalizeImportance(row.importance)
+      ? { importance: normalizeImportance(row.importance) as EmailImportance }
+      : {}),
     serverDraftRef: parseServerDraftRef(row.server_draft_ref),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -285,8 +294,8 @@ export async function saveDraft(
         `UPDATE local_drafts SET
            subject = $1, to_json = $2, cc_json = $3, bcc_json = $4,
            body_html = $5, attachments_json = $6, in_reply_to = $7,
-           thread_id = $8, updated_at = $9
-         WHERE id = $10`,
+           thread_id = $8, importance = $9, updated_at = $10
+         WHERE id = $11`,
         [
           draft.subject,
           serializeContacts(draft.to),
@@ -296,6 +305,7 @@ export async function saveDraft(
           serializeAttachments(draft.attachments),
           draft.inReplyTo ?? null,
           draft.threadId ?? null,
+          draft.importance ?? null,
           now,
           row.id,
         ]
@@ -313,10 +323,10 @@ export async function saveDraft(
   await executor.execute(
     `INSERT INTO local_drafts (
        id, account_id, draft_key, subject, to_json, cc_json, bcc_json,
-       body_html, attachments_json, in_reply_to, thread_id,
+       body_html, attachments_json, in_reply_to, thread_id, importance,
        created_at, updated_at
      ) VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13
+       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
      )`,
     [
       id,
@@ -330,6 +340,7 @@ export async function saveDraft(
       serializeAttachments(draft.attachments),
       draft.inReplyTo ?? null,
       draft.threadId ?? null,
+      draft.importance ?? null,
       now,
       now,
     ]
@@ -510,6 +521,7 @@ export async function enqueueDraftMirrorUpsert(
       bcc: draft.bcc,
       subject: draft.subject,
       htmlBody: draft.bodyHtml,
+      ...(draft.importance ? { importance: draft.importance } : {}),
       messageId: draftMessageId(saved.id),
     })
     await enqueueDraftUpsert(executor, {

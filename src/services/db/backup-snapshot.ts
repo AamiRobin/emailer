@@ -42,7 +42,35 @@ export const SNAPSHOT_STRIP_STATEMENTS = [
   "UPDATE accounts SET credentials_json = NULL",
   "UPDATE calendar_sources SET config_json = ''",
   "UPDATE carddav_books SET credentials_json = ''",
+  "DELETE FROM settings WHERE key = 'mail.malwareLookupApiKey' OR key LIKE 'mail.pgp.privateKeys:%'",
 ] as const
+
+/** Remove `apiKeySealed` fields from a stored `ai.config` JSON payload so
+ * backup archives never carry AI provider API keys (sealed or otherwise). */
+export function stripAiConfigSecrets(rawValue: string): string | null {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(rawValue)
+  } catch {
+    return null
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null
+  }
+  const record = parsed as Record<string, unknown>
+  if (Array.isArray(record.providers)) {
+    const providers = record.providers.map((entry) => {
+      if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+        return entry
+      }
+      const copy = { ...(entry as Record<string, unknown>) }
+      delete copy.apiKeySealed
+      return copy
+    })
+    return JSON.stringify({ ...record, providers })
+  }
+  return rawValue
+}
 
 /** Per-table count of rows whose sealed column the strip touched. */
 export interface SnapshotStripSummary {
@@ -60,9 +88,29 @@ export interface SnapshotStripSummary {
 export async function stripSnapshotDatabase(
   snapshot: SqlExecutor
 ): Promise<SnapshotStripSummary> {
+  // Note: tauri-plugin-sql pools connections, so PRAGMA secure_delete is
+  // best-effort; VACUUM below rebuilds the file from live rows only and
+  // is what guarantees zero raw-byte secret residue in db.snapshot.
+  await snapshot.execute("PRAGMA secure_delete = ON")
   const accounts = await snapshot.execute(SNAPSHOT_STRIP_STATEMENTS[0])
   const calendarSources = await snapshot.execute(SNAPSHOT_STRIP_STATEMENTS[1])
   const carddavBooks = await snapshot.execute(SNAPSHOT_STRIP_STATEMENTS[2])
+  await snapshot.execute(SNAPSHOT_STRIP_STATEMENTS[3])
+  const aiRows = await snapshot.select<{ value: string }>(
+    "SELECT value FROM settings WHERE key = 'ai.config' LIMIT 1"
+  )
+  if (aiRows.length > 0) {
+    const stripped = stripAiConfigSecrets(aiRows[0].value)
+    if (stripped === null) {
+      await snapshot.execute("DELETE FROM settings WHERE key = 'ai.config'")
+    } else if (stripped !== aiRows[0].value) {
+      await snapshot.execute(
+        "UPDATE settings SET value = $1 WHERE key = 'ai.config'",
+        [stripped]
+      )
+    }
+  }
+  await snapshot.execute("VACUUM")
   return {
     accounts: accounts.rowsAffected,
     calendarSources: calendarSources.rowsAffected,

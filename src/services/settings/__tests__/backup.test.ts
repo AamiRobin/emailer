@@ -333,7 +333,7 @@ describe("restoreBackup replace mode (tasks 5.3/5.4)", () => {
         order.push(rollback ? "rollback" : "commit")
       }),
     }
-    return { deps, order }
+    return { deps, order, executor }
   }
 
   it("swaps, re-opens, flags re-auth, clears the queue, and commits in order", async () => {
@@ -353,12 +353,38 @@ describe("restoreBackup replace mode (tasks 5.3/5.4)", () => {
       "swap",
       "open",
       "flag",
+      "sql:UPDATE accounts SET credentials_json = NULL",
+      "sql:UPDATE calendar_sources SET config_json = ''",
+      "sql:UPDATE carddav_books SET credentials_json = ''",
+      "sql:DELETE FROM settings WHERE key = 'mail.malwareLookupApiKey' OR key LIKE 'mail.pgp.privateKeys:%'",
       "sql:DELETE FROM pending_operations",
       "reload",
       "commit",
       "cleanup:/scratch",
     ])
     expect(storeHolder.reload).toHaveBeenCalledTimes(1)
+  })
+
+  it("strips ai.config apiKeySealed fields during replace-mode restore", async () => {
+    const { deps, executor } = replaceHarness()
+    executor.select.mockResolvedValueOnce([
+      {
+        value: JSON.stringify({
+          providers: [
+            { id: "openai", model: "gpt-4o", apiKeySealed: "v1.sealed-ai" },
+          ],
+        }),
+      },
+    ])
+    await restoreBackup("/a.emailer-backup", "replace", deps)
+
+    const aiUpdate = executor.execute.mock.calls.find(
+      (call) => call[0] === "UPDATE settings SET value = $1 WHERE key = 'ai.config'"
+    )
+    expect(aiUpdate).toBeDefined()
+    expect(aiUpdate?.[1]?.[0]).not.toContain("apiKeySealed")
+    expect(aiUpdate?.[1]?.[0]).not.toContain("v1.sealed-ai")
+    expect(aiUpdate?.[1]?.[0]).toContain("gpt-4o")
   })
 
   it("rolls the pre-restore database back when a post-swap step fails", async () => {

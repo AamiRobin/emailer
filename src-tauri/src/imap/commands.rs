@@ -3,12 +3,32 @@
 //! All commands are stateless: each call connects, performs its work, and
 //! logs out. Connection parameters are passed explicitly per call.
 
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use tokio::sync::watch;
+
 use crate::imap::client::{
     self, require_flag_keywords, require_folder_name, require_uid_set,
 };
 use crate::imap::types::{
-    FetchResult, FlagsChangedResult, ImapFolder, ImapParams, TestResult, UidFlags,
+    FetchResult, FlagsChangedResult, IdleWaitStatus, ImapFolder, ImapParams, TestResult,
+    UidFlags,
 };
+
+/// Per-account cancellation channels for in-flight IMAP IDLE waits.
+/// One watcher runs per account at a time; registering a new wait for the
+/// same account id replaces (and thereby cancels) the previous one, and
+/// `imap_idle_cancel` signals the current one when the frontend stops it.
+#[derive(Default)]
+struct IdleMap {
+    next_id: u64,
+    cancellations: HashMap<String, (u64, watch::Sender<bool>)>,
+}
+
+/// Thread-safe registry for active IMAP IDLE cancellations.
+#[derive(Default)]
+pub struct IdleState(Mutex<IdleMap>);
 
 /// The fetch commands accept either an explicit `uidSet` (e.g. "104:*",
 /// "1:100", "1,5,9") or `last = n` to fetch the n most recent messages.
@@ -24,6 +44,68 @@ pub async fn imap_list_folders(params: ImapParams) -> Result<Vec<ImapFolder>, St
     let result = client::list_folders(&mut session).await;
     client::logout(session).await;
     result
+}
+
+/// Hold an IMAP IDLE connection until the server announces a mailbox
+/// change, the wait window elapses, the frontend cancels, or the server
+/// turns out not to support IDLE. The frontend runs one watcher loop per
+/// IMAP account with instant updates enabled and calls `triggerRefresh`
+/// when this returns `changed`.
+#[tauri::command]
+pub async fn imap_idle_wait(
+    state: tauri::State<'_, IdleState>,
+    params: ImapParams,
+    account_id: String,
+    folder: Option<String>,
+    timeout_seconds: Option<u64>,
+) -> Result<IdleWaitStatus, String> {
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+    let wait_id = {
+        let mut guard = state
+            .0
+            .lock()
+            .map_err(|_| "IMAP IDLE state lock poisoned".to_string())?;
+        guard.next_id = guard.next_id.wrapping_add(1);
+        let id = guard.next_id;
+        // Replacing an existing sender cancels the previous wait for the
+        // same account (its receiver sees the sender dropped).
+        guard.cancellations.insert(account_id.clone(), (id, cancel_tx));
+        id
+    };
+    let mailbox = folder.unwrap_or_else(|| "INBOX".to_string());
+    // RFC 2177 says clients should re-issue IDLE at least every 29 minutes;
+    // 20 minutes by default leaves margin, and the clamp keeps a hostile or
+    // buggy caller from parking a connection indefinitely.
+    let wait_seconds = timeout_seconds.unwrap_or(20 * 60).clamp(5, 29 * 60);
+    let result = client::idle_wait(&params, &mailbox, wait_seconds, cancel_rx).await;
+    if let Ok(mut guard) = state.0.lock() {
+        if guard
+            .cancellations
+            .get(&account_id)
+            .is_some_and(|(id, _)| *id == wait_id)
+        {
+            guard.cancellations.remove(&account_id);
+        }
+    }
+    result
+}
+
+/// Cancel an in-flight `imap_idle_wait` for `account_id` (stopping the
+/// watcher loop, switching accounts off, or app teardown). The wait returns
+/// `cancelled` after sending DONE; a no-op when nothing is waiting.
+#[tauri::command]
+pub fn imap_idle_cancel(
+    state: tauri::State<'_, IdleState>,
+    account_id: String,
+) -> Result<(), String> {
+    let guard = state
+        .0
+        .lock()
+        .map_err(|_| "IMAP IDLE state lock poisoned".to_string())?;
+    if let Some((_, sender)) = guard.cancellations.get(&account_id) {
+        let _ = sender.send(true);
+    }
+    Ok(())
 }
 
 #[tauri::command]

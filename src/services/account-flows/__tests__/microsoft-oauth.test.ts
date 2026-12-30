@@ -58,6 +58,7 @@ describe("buildMicrosoftAuthUrl", () => {
     expect(params.get("scope")?.split(" ")).toEqual([
       "Mail.ReadWrite",
       "Mail.Send",
+      "MailboxSettings.ReadWrite",
       "User.Read",
       "offline_access",
     ])

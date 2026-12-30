@@ -161,7 +161,7 @@ function PrivateKeyRow({
         <Button
           variant="ghost"
           size="sm"
-          aria-label={`Make ${summary.email} the default key`}
+          aria-label={`Set Default for ${summary.email}`}
           onClick={() => onSetDefault(summary)}
         >
           Set Default
@@ -170,7 +170,7 @@ function PrivateKeyRow({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={`Copy the public key for ${summary.email}`}
+        aria-label={`Copy Public Key for ${summary.email}`}
         onClick={() => onCopy(summary)}
       >
         Copy Public Key
@@ -218,7 +218,7 @@ function PublicKeyRow({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={`Copy the public key for ${email}`}
+        aria-label={`Copy Public Key for ${email}`}
         onClick={() => onCopy(summary)}
       >
         Copy
@@ -346,7 +346,7 @@ function GenerateKeyDialog({
             aria-label="Public key"
             className="h-40 font-mono text-xs"
           />
-          <p className="flex items-start gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+          <p className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning-surface p-3 text-xs text-warning">
             <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
             The private key cannot be recovered without its passphrase — if you
             lose it, the key and every message encrypted to it become

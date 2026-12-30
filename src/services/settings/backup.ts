@@ -1,11 +1,16 @@
 import { invoke } from "@tauri-apps/api/core"
 import { open as openFileDialog, save as saveFileDialog } from "@tauri-apps/plugin-dialog"
 import { remove as fsRemove } from "@tauri-apps/plugin-fs"
-import { join as joinPath, tempDir } from "@tauri-apps/api/path"
+import { appDataDir, join as joinPath } from "@tauri-apps/api/path"
 import Database from "@tauri-apps/plugin-sql"
 
 import { flagAllAccountsForReauth } from "../db/accounts"
-import { createStrippedSnapshot, type SnapshotStripSummary } from "../db/backup-snapshot"
+import {
+  createStrippedSnapshot,
+  SNAPSHOT_STRIP_STATEMENTS,
+  stripAiConfigSecrets,
+  type SnapshotStripSummary,
+} from "../db/backup-snapshot"
 import { closeDatabase, initDatabase } from "../db/connection"
 import { createTauriExecutor, getExecutor, type SqlExecutor } from "../db/executor"
 import { mergeSnapshotInto, RestoreCancelledError, type MergeSummary } from "./backup-merge"
@@ -137,7 +142,7 @@ export interface ExportBackupDeps {
     manifestJson: string
     destPath: string
   }) => Promise<ExportedArchive>
-  /** Absolute temp path maker. Default: OS temp dir + join. */
+  /** Absolute temp path maker. Default: app data dir + join. */
   makeTempPath?: (filename: string) => Promise<string>
   /** Temp-file cleanup. Default: plugin-fs remove. */
   removeFile?: (path: string) => Promise<void>
@@ -228,7 +233,7 @@ async function defaultRemoveFile(path: string): Promise<void> {
 }
 
 async function defaultMakeTempPath(filename: string): Promise<string> {
-  return joinPath(await tempDir(), filename)
+  return joinPath(await appDataDir(), filename)
 }
 
 // ---- Restore inspection (task 5.2, UI version gate) ----
@@ -307,7 +312,7 @@ export interface RestoreBackupDeps {
     archivePath: string,
     destDir: string
   ) => Promise<{ snapshotPath: string }>
-  /** Scratch-dir maker. Default: OS temp dir + a fresh name. */
+  /** Scratch-dir maker. Default: app data dir + a fresh name. */
   makeScratchDir?: () => Promise<string>
   /** Scratch cleanup. Default: plugin-fs remove (recursive). */
   removeDir?: (path: string) => Promise<void>
@@ -421,7 +426,7 @@ export async function restoreBackup(
 
 async function defaultMakeScratchDir(): Promise<string> {
   return joinPath(
-    await tempDir(),
+    await appDataDir(),
     `emailer-restore-${crypto.randomUUID()}`
   )
 }
@@ -459,6 +464,25 @@ async function restoreReplace(
     await openDb()
     const executor = deps.executor ?? getExecutor()
     const accountsRequiringReauth = await flagAllAccountsForReauth(executor)
+    // Defense-in-depth: scrub sealed columns and secret settings rows
+    // even when restoring an older or externally crafted archive.
+    for (const statement of SNAPSHOT_STRIP_STATEMENTS) {
+      await executor.execute(statement)
+    }
+    const aiRows = await executor.select<{ value: string }>(
+      "SELECT value FROM settings WHERE key = 'ai.config' LIMIT 1"
+    )
+    if (aiRows.length > 0) {
+      const stripped = stripAiConfigSecrets(aiRows[0].value)
+      if (stripped === null) {
+        await executor.execute("DELETE FROM settings WHERE key = 'ai.config'")
+      } else if (stripped !== aiRows[0].value) {
+        await executor.execute(
+          "UPDATE settings SET value = $1 WHERE key = 'ai.config'",
+          [stripped]
+        )
+      }
+    }
     await executor.execute("DELETE FROM pending_operations")
     await useAccountStore.getState().reload()
     // The restored database migrated, read and flagged cleanly: the

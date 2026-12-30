@@ -166,6 +166,17 @@ export interface IngestionEvent {
   /** The inserted message's flagged flag (`is:starred`). */
   isStarred: boolean
   hasAttachments: boolean
+  /** Attachment filenames on the inserted message (`filename:` criteria). */
+  attachmentNames?: string[]
+  /** The RFC 5322 Message-ID header (`rfc822msgid:` criteria). */
+  messageIdHeader?: string | null
+  /**
+   * RFC 6154 special-use roles of the folder(s) the message landed in
+   * (`in:` criteria): inbox / sent / drafts / archive / spam / trash /
+   * starred. Provider engines fill this from the synced folder or label
+   * set; callers that do not know leave it empty.
+   */
+  specialUses?: string[]
   /**
    * The inserted message's size estimate in bytes (`larger:`/`smaller:`
    * criteria); null when the provider did not report one — a null
@@ -224,7 +235,8 @@ export interface IngestionEvent {
  */
 export function ingestionEventFromInput(
   input: MessageInput,
-  labelNames: string[]
+  labelNames: string[],
+  specialUses: string[] = []
 ): IngestionEvent {
   const contacts = (refs: ContactRef[] | undefined): string | null =>
     serializeContacts(refs)
@@ -243,6 +255,13 @@ export function ingestionEventFromInput(
     isRead: input.isRead === true,
     isStarred: input.isFlagged === true,
     hasAttachments: input.hasAttachments === true,
+    attachmentNames: (input.attachments ?? [])
+      .map((attachment) => attachment.filename)
+      .filter(
+        (name): name is string => typeof name === "string" && name.length > 0
+      ),
+    messageIdHeader: input.messageIdHeader ?? null,
+    specialUses,
     sizeEstimate: input.sizeEstimate ?? null,
     threadHasUserMessage: false,
     isMailingList: false,

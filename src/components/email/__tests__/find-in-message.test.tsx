@@ -14,7 +14,7 @@ import {
   type FindFrameState,
 } from "../find-session"
 import { FindBar } from "../find-bar"
-import { emailFindController } from "../find-frame-controller"
+import { FIND_SCRIPT } from "../frame-scripts"
 import { SafeEmailFrame } from "../safe-email-frame"
 
 /**
@@ -98,8 +98,7 @@ function createFrameHost(bodyHtml: string): FrameHost {
     reports.push(data as { seq: number; count: number; active: number })
   }
 
-  const script = `(${emailFindController.toString()})(${JSON.stringify(PARAMS)})`
-  ;(win as unknown as { eval: (source: string) => void }).eval(script)
+  ;(win as unknown as { eval: (source: string) => void }).eval(FIND_SCRIPT)
 
   const frameHost: FrameHost = {
     win,

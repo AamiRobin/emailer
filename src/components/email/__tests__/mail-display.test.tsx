@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -52,6 +53,7 @@ import type {
   UnsubscribeDeps,
   UnsubscribePostFn,
 } from "@/services/security/unsubscribe"
+import type { EmailProvider, SendEmailInput } from "@/services/email/types"
 
 /**
  * MailDisplay body tests (task 7.7): `cid:` refs in a message's html
@@ -920,9 +922,9 @@ describe("tasks 18.8/18.9: dangerous attachment warnings + malware lookup", () =
     const [exe, docm, pdf] = screen.getAllByTestId("attachment-item")
 
     const exeChip = within(exe!).getByTestId("attachment-risk-chip")
-    expect(exeChip.textContent).toBe("Dangerous")
+    expect(exeChip.textContent).toBe("Dangerous file type")
     const docmChip = within(docm!).getByTestId("attachment-risk-chip")
-    expect(docmChip.textContent).toBe("Macros")
+    expect(docmChip.textContent).toBe("Macros file type")
     expect(within(pdf!).queryByTestId("attachment-risk-chip")).toBeNull()
     // No verdict chip until a scan has actually happened.
     expect(screen.queryByTestId("attachment-verdict-chip")).toBeNull()
@@ -989,7 +991,7 @@ describe("tasks 18.8/18.9: dangerous attachment warnings + malware lookup", () =
     // Blocked: the verdict chip appears, the OS never opens the file.
     await waitFor(() =>
       expect(screen.getByTestId("attachment-verdict-chip").textContent).toBe(
-        "Malicious"
+        "Malicious by malware lookup"
       )
     )
     expect(confirm).toHaveBeenCalledWith(
@@ -1445,6 +1447,151 @@ describe("task 18.3: unsubscribe affordance", () => {
     expect(screen.getByTestId("unsubscribe-banner").textContent).toContain(
       "archived"
     )
+  })
+})
+
+// ---------------------------------------------------------------------------
+// RFC 8098 read receipts: banner, send/decline, persisted decisions
+// ---------------------------------------------------------------------------
+
+describe("read receipt requests (RFC 8098)", () => {
+  async function seedReceiptMessage(
+    headerValue: string | null
+  ): Promise<MessageRow> {
+    await executor.execute(
+      "INSERT OR IGNORE INTO accounts (id, type, email) VALUES ($1, $2, $3)",
+      [accountId, "gmail", account.email]
+    )
+    const threadId = await createThread(executor, accountId, {
+      subject: "Receipt please",
+    })
+    const messageId = await createMessage(executor, {
+      threadId,
+      accountId,
+      date: 1_700_000_000,
+      subject: "Receipt please",
+      fromName: "Alice",
+      fromAddress: "alice@example.net",
+      isRead: false,
+    })
+    await updateMessage(executor, messageId, {
+      bodyHtml: "<p>Please confirm receipt.</p>",
+      ...(headerValue === null
+        ? {}
+        : {
+            headers: JSON.stringify({
+              "disposition-notification-to": headerValue,
+            }),
+          }),
+    })
+    const rows = await executor.select<MessageRow>(
+      "SELECT * FROM messages WHERE id = $1",
+      [messageId]
+    )
+    return rows[0]!
+  }
+
+  function renderWithProvider(
+    message: MessageRow,
+    provider?: EmailProvider
+  ): ReturnType<typeof render> {
+    return render(
+      <MailDisplay
+        message={message}
+        threadSubject="Receipt please"
+        imagesAllowed={false}
+        onAllowSender={vi.fn()}
+        initiallyUnread={false}
+        expanded={true}
+        onToggleExpanded={vi.fn()}
+        account={account}
+        readReceiptDeps={
+          provider
+            ? { provider, now: new Date("2026-07-01T10:00:00Z") }
+            : undefined
+        }
+      />
+    )
+  }
+
+  afterEach(() => {
+    vi.mocked(toast.success).mockClear()
+    vi.mocked(toast.error).mockClear()
+  })
+
+  it("shows the banner for a message that requests a receipt and sends an MDN", async () => {
+    const sendMessage = vi.fn(async (input: SendEmailInput) => {
+      void input
+      return { messageId: "x" }
+    })
+    const provider = { sendMessage } as unknown as EmailProvider
+    const message = await seedReceiptMessage("Alice <alice@example.net>")
+
+    renderWithProvider(message, provider)
+
+    const sendButton = await screen.findByTestId("read-receipt-send")
+    expect(
+      screen.getByTestId("read-receipt-banner").textContent
+    ).toContain("alice@example.net")
+    fireEvent.click(sendButton)
+
+    await waitFor(() => {
+      expect(sendMessage).toHaveBeenCalledTimes(1)
+    })
+    const input = sendMessage.mock.calls[0]![0]
+    expect(input.to).toEqual([{ email: "alice@example.net" }])
+    expect(input.rawMime).toContain(
+      "Content-Type: message/disposition-notification"
+    )
+    expect(input.rawMime).toContain("To: alice@example.net")
+    await waitFor(() => {
+      expect(screen.queryByTestId("read-receipt-banner")).toBeNull()
+    })
+    const decisions = await executor.select<{ decision: string }>(
+      "SELECT decision FROM read_receipt_decisions WHERE message_id = $1",
+      [message.id]
+    )
+    expect(decisions[0]?.decision).toBe("sent")
+    expect(toast.success).toHaveBeenCalledWith("Read receipt sent")
+  })
+
+  it("declining records the choice and hides the banner across remounts", async () => {
+    const message = await seedReceiptMessage("alice@example.net")
+    const first = renderWithProvider(message)
+    fireEvent.click(await screen.findByTestId("read-receipt-decline"))
+    await waitFor(() => {
+      expect(screen.queryByTestId("read-receipt-banner")).toBeNull()
+    })
+    const decisions = await executor.select<{ decision: string }>(
+      "SELECT decision FROM read_receipt_decisions WHERE message_id = $1",
+      [message.id]
+    )
+    expect(decisions[0]?.decision).toBe("declined")
+    first.unmount()
+
+    renderWithProvider(message)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByTestId("read-receipt-banner")).toBeNull()
+  })
+
+  it("does not show the banner for a request addressed to the account itself", async () => {
+    const message = await seedReceiptMessage("me@example.com")
+    renderWithProvider(message)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByTestId("read-receipt-banner")).toBeNull()
+  })
+
+  it("does not show the banner when no header is present", async () => {
+    const message = await seedReceiptMessage(null)
+    renderWithProvider(message)
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    })
+    expect(screen.queryByTestId("read-receipt-banner")).toBeNull()
   })
 })
 

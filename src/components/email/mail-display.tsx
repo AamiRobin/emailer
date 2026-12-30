@@ -9,6 +9,7 @@ import {
 import {
   CalendarPlus,
   ChevronDown,
+  ExternalLink,
   File as FileIcon,
   FileArchive as FileArchiveIcon,
   FileCode as FileCodeIcon,
@@ -17,6 +18,7 @@ import {
   FileText as FileTextIcon,
   ImageOff,
   Lock,
+  MailCheck,
   Paperclip,
   Save,
   SendHorizontal,
@@ -75,6 +77,14 @@ import {
   type PhishingFinding,
 } from "@/services/renderer"
 import { markNotSpam } from "@/services/email-actions/thread-actions"
+import {
+  dispositionNotificationTarget,
+  getReadReceiptDecision,
+  recordReadReceiptDecision,
+  sendReadReceipt,
+  type ReadReceiptDecision,
+  type ReadReceiptDeps,
+} from "@/services/email-actions/read-receipt"
 import { getJunkFilterEnabled } from "@/services/settings/preferences"
 import {
   isThreadInSentFolder,
@@ -237,6 +247,12 @@ export interface MailDisplayProps {
    */
   unsubscribeDeps?: UnsubscribeDeps
   /**
+   * Read-receipt seam (RFC 8098): overrides provider construction (and the
+   * MDN date) when the reading UI transmits a receipt. Tests inject a fake
+   * provider so the jsdom realm stays network-free.
+   */
+  readReceiptDeps?: ReadReceiptDeps
+  /**
    * The raw-source seam (task 1.2): overrides the provider round-trip.
    * Production resolves through the provider factory; tests inject a stub
    * so the jsdom realm stays network-free.
@@ -256,6 +272,7 @@ export function MailDisplay({
   attachmentDeps,
   pgpDeps,
   unsubscribeDeps,
+  readReceiptDeps,
   sourceDeps,
 }: MailDisplayProps) {
   const senderName =
@@ -270,25 +287,31 @@ export function MailDisplay({
   // account's sent-role folder), the same membership model the Sent list
   // itself uses. A lookup failure degrades to hiding the action, like
   // every other advisory read in this component.
-  const [inSentFolder, setInSentFolder] = useState(false)
+  const sentKey = account ? `${account.id}:${message.thread_id}` : null
+  const [sentLookup, setSentLookup] = useState<{
+    key: string
+    inSent: boolean
+  } | null>(null)
+  const inSentFolder =
+    sentKey !== null && sentLookup?.key === sentKey && sentLookup.inSent
   useEffect(() => {
-    if (!account) return
+    if (!account || !sentKey) return
     let cancelled = false
     resolveExecutor()
       .then((executor) =>
         isThreadInSentFolder(executor, account.id, message.thread_id)
       )
       .then((inSent) => {
-        if (!cancelled) setInSentFolder(inSent)
+        if (!cancelled) setSentLookup({ key: sentKey, inSent })
       })
       .catch((error) => {
         console.warn("[mail-display] sent-folder lookup failed", error)
-        if (!cancelled) setInSentFolder(false)
+        if (!cancelled) setSentLookup({ key: sentKey, inSent: false })
       })
     return () => {
       cancelled = true
     }
-  }, [account, message.thread_id])
+  }, [account, message.thread_id, sentKey])
 
   /** Send again (batch C3): opens the composer prefilled as a NEW message
    * from this sent one — see services/composer/send-again.ts. */
@@ -333,16 +356,17 @@ export function MailDisplay({
   return (
     <div
       data-testid="message-expanded"
-      className={cn("px-4 py-3", initiallyUnread && "bg-accent/40")}
+      className={cn("px-4 py-3", initiallyUnread && "bg-muted/30")}
     >
       <div className="flex items-start gap-3">
         <Avatar>
           <AvatarFallback className={avatarClass}>{initials}</AvatarFallback>
         </Avatar>
-        <div className="grid min-w-0 flex-1 gap-0.5 text-sm">
+        <div className="ui-selectable grid min-w-0 flex-1 gap-0.5 text-sm">
           <div className="flex items-center gap-2">
             {initiallyUnread && (
               <span
+                role="img"
                 data-testid="unread-dot"
                 aria-label="Unread"
                 className="size-2 shrink-0 rounded-full bg-primary"
@@ -366,53 +390,57 @@ export function MailDisplay({
           <RecipientLine label="Cc" contacts={parseContacts(message.cc_json)} />
         </div>
         <div className="flex shrink-0 flex-col items-end gap-1">
-          <span className="text-xs text-muted-foreground">
-            {formatFullTimestamp(message.date)}
-          </span>
-          {/* Authentication verdicts (task 2.2, design D10): compact
-           * pass/fail/none chips beside the header metadata; absent
-           * auth_results renders nothing (spec: no headers, no badge). */}
-          <AuthBadge authResults={message.auth_results} />
-          {/* Send again (batch C3): sent messages only — reopens the
-              message as a brand-new draft (fresh thread, no reply
-              headers; attachments restored when their bytes survive). */}
-          {inSentFolder && (
+          <div className="flex items-center gap-2">
+            {/* Authentication verdicts (task 2.2, design D10): compact
+             * pass/fail/none chips beside the header metadata; absent
+             * auth_results renders nothing (spec: no headers, no badge). */}
+            <AuthBadge authResults={message.auth_results} />
+            <span className="text-xs whitespace-nowrap text-muted-foreground">
+              {formatFullTimestamp(message.date)}
+            </span>
+          </div>
+          <div className="flex items-center gap-0.5">
+            {/* Send again (batch C3): sent messages only — reopens the
+                message as a brand-new draft (fresh thread, no reply
+                headers; attachments restored when their bytes survive). */}
+            {account !== null && inSentFolder && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+                data-testid="send-again"
+                onClick={handleSendAgain}
+              >
+                <SendHorizontal className="size-3.5" />
+                Send again
+              </Button>
+            )}
+            {/* Raw message source (task 1.2, design D6): fetches through the
+             * provider seam on open and renders inert in the sandboxed frame
+             * (source-view-dialog) — read-only with an exact-copy affordance,
+             * no read-state change beyond the open that already happened. */}
             <Button
               variant="ghost"
               size="sm"
-              className="h-7 gap-1 text-xs text-muted-foreground"
-              data-testid="send-again"
-              onClick={handleSendAgain}
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground"
+              data-testid="view-source"
+              onClick={() => setSourceOpen(true)}
             >
-              <SendHorizontal className="size-3.5" />
-              Send again
+              <FileCodeIcon className="size-3.5" />
+              View source
             </Button>
-          )}
-          {/* Raw message source (task 1.2, design D6): fetches through the
-           * provider seam on open and renders inert in the sandboxed frame
-           * (source-view-dialog) — read-only with an exact-copy affordance,
-           * no read-state change beyond the open that already happened. */}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1 text-xs text-muted-foreground"
-            data-testid="view-source"
-            onClick={() => setSourceOpen(true)}
-          >
-            <FileCodeIcon className="size-3.5" />
-            View source
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 gap-1 text-xs text-muted-foreground"
-            data-testid="collapse-message"
-            aria-expanded={true}
-            onClick={onToggleExpanded}
-          >
-            <ChevronDown className="size-3.5" />
-            Collapse
-          </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground hover:aria-expanded:bg-muted hover:aria-expanded:text-foreground"
+              data-testid="collapse-message"
+              aria-expanded={true}
+              onClick={onToggleExpanded}
+            >
+              <ChevronDown className="size-3.5" />
+              Collapse
+            </Button>
+          </div>
         </div>
       </div>
       {/* Per-message translate control (task 5.1, ai-assistance spec
@@ -443,6 +471,7 @@ export function MailDisplay({
         attachmentDeps={attachmentDeps}
         pgpDeps={pgpDeps}
         unsubscribeDeps={unsubscribeDeps}
+        readReceiptDeps={readReceiptDeps}
       />
       <AttachmentList
         message={message}
@@ -642,7 +671,7 @@ const SIGNATURE_BANNER: Record<
   valid: {
     text: "Signed by a known key — the signature is valid.",
     Icon: ShieldCheck,
-    className: "border-emerald-500/30 bg-emerald-500/10 text-emerald-600",
+    className: "border-success/30 bg-success-surface text-success",
   },
   invalid: {
     text: "Signature check FAILED — the content was modified after signing or does not match the signer's key.",
@@ -673,6 +702,7 @@ function MessageBody({
   attachmentDeps,
   pgpDeps: pgpDepsOverride,
   unsubscribeDeps,
+  readReceiptDeps,
 }: {
   message: MessageRow
   imagesAllowed: boolean
@@ -681,6 +711,7 @@ function MessageBody({
   attachmentDeps: FileActionDeps | undefined
   pgpDeps: PgpReceiveUiDeps | undefined
   unsubscribeDeps: UnsubscribeDeps | undefined
+  readReceiptDeps: ReadReceiptDeps | undefined
 }) {
   // The PGP seams: the module-level default is stable, so tests that do
   // not inject anything never re-trigger the effects below.
@@ -1072,6 +1103,7 @@ function MessageBody({
       .then((executor) => markNotSpam(executor, account.id, message.thread_id))
       .catch((error) => {
         console.warn("[mail-display] not-spam correction failed", error)
+        toast.error("Could not mark as not spam")
         setJunkState("junk")
       })
   }
@@ -1083,6 +1115,13 @@ function MessageBody({
       message={message}
       account={account}
       deps={unsubscribeDeps}
+    />
+  )
+  const readReceiptBanner = (
+    <ReadReceiptBanner
+      message={message}
+      account={account}
+      deps={readReceiptDeps}
     />
   )
 
@@ -1292,6 +1331,7 @@ function MessageBody({
     return (
       <div className="pt-3">
         {junkBanner}
+        {readReceiptBanner}
         {unsubscribeBanner}
         {pgpBanners}
         <p className="text-sm text-muted-foreground">(no content)</p>
@@ -1305,6 +1345,7 @@ function MessageBody({
     return (
       <div className="pt-3">
         <p
+          role="status"
           data-testid="email-body-loading"
           className="text-sm text-muted-foreground"
         >
@@ -1317,6 +1358,7 @@ function MessageBody({
   return (
     <div className="pt-3">
       {junkBanner}
+      {readReceiptBanner}
       {unsubscribeBanner}
       {displayFindings.length > 0 && !phishingDismissed && (
         <div
@@ -1380,6 +1422,132 @@ function MessageBody({
         </div>
       )}
       <SafeEmailFrame html={resolvedHtml ?? bodyHtml} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Read receipts (RFC 8098)
+// ---------------------------------------------------------------------------
+
+/**
+ * Banner for a received message whose stored headers carry a valid
+ * Disposition-Notification-To address. The user decides: nothing is sent
+ * automatically. Decisions persist in read_receipt_decisions so the
+ * banner stays gone after a reload; the banner hides for messages sent by
+ * this account (our own outgoing Disposition-Notification-To header).
+ */
+function ReadReceiptBanner({
+  message,
+  account,
+  deps,
+}: {
+  message: MessageRow
+  account: EmailAccount | null
+  deps: ReadReceiptDeps | undefined
+}): ReactElement | null {
+  const requested = useMemo(
+    () => dispositionNotificationTarget(message.headers),
+    [message.headers]
+  )
+  // A request addressed to the account itself is our own outgoing copy
+  // (or a self-request) — never prompt to receipt yourself.
+  const target =
+    requested && account &&
+    requested.toLowerCase() === account.email.toLowerCase()
+      ? null
+      : requested
+  const [stored, setStored] = useState<{
+    messageId: string
+    decision: ReadReceiptDecision | null
+  } | null>(null)
+  const [sending, setSending] = useState(false)
+
+  useEffect(() => {
+    if (!target) return
+    let cancelled = false
+    void resolveExecutor()
+      .then((executor) => getReadReceiptDecision(executor, message.id))
+      .then((decision) => {
+        if (!cancelled) setStored({ messageId: message.id, decision })
+      })
+      .catch((error: unknown) => {
+        console.warn("[mail-display] read-receipt decision lookup failed", error)
+        if (!cancelled) setStored({ messageId: message.id, decision: null })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [message.id, target])
+
+  if (!account || !target) return null
+  // Not loaded yet (undefined) or already decided → no banner.
+  const decision =
+    stored?.messageId === message.id ? stored.decision : undefined
+  if (decision === undefined || decision !== null) return null
+
+  async function handleSend(): Promise<void> {
+    if (!account) return
+    setSending(true)
+    try {
+      const executor = await resolveExecutor()
+      await sendReadReceipt(executor, account.id, message.id, deps)
+      setStored({ messageId: message.id, decision: "sent" })
+      toast.success("Read receipt sent")
+    } catch (error) {
+      console.warn("[mail-display] read receipt send failed", error)
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Could not send the read receipt"
+      )
+    } finally {
+      setSending(false)
+    }
+  }
+
+  async function handleDecline(): Promise<void> {
+    try {
+      const executor = await resolveExecutor()
+      await recordReadReceiptDecision(executor, message.id, "declined")
+      setStored({ messageId: message.id, decision: "declined" })
+    } catch (error) {
+      console.warn("[mail-display] read-receipt decline failed", error)
+      toast.error("Could not save your read-receipt choice")
+    }
+  }
+
+  return (
+    <div
+      data-testid="read-receipt-banner"
+      className="mb-2 flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground"
+    >
+      <MailCheck className="size-3.5 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1">
+        {message.from_name || message.from_address || "The sender"} requested
+        a read receipt
+        {target ? ` (${target})` : ""}. Send one to confirm you displayed this
+        message?
+      </span>
+      <Button
+        variant="outline"
+        size="sm"
+        className="ml-auto h-7"
+        data-testid="read-receipt-decline"
+        disabled={sending}
+        onClick={() => void handleDecline()}
+      >
+        Don&apos;t send
+      </Button>
+      <Button
+        size="sm"
+        className="h-7"
+        data-testid="read-receipt-send"
+        disabled={sending}
+        onClick={() => void handleSend()}
+      >
+        {sending ? "Sending…" : "Send receipt"}
+      </Button>
     </div>
   )
 }
@@ -1569,6 +1737,8 @@ function openUnsubscribeComposer(
   account: EmailAccount,
   target: MailtoTarget
 ): void {
+  // System-generated mail (unsubscribe requests) deliberately gets NO
+  // automatic Cc/Bcc copies.
   const composer = useComposerStore.getState()
   composer.openNew(account.id)
   composer.setTo([{ email: target.address }])
@@ -1734,10 +1904,8 @@ async function resolveCidImages(
 // ---------------------------------------------------------------------------
 
 /**
- * Error surfacing: sonner is installed, but no <Toaster> is mounted in the
- * app yet (src/components/ui/sonner.tsx has no consumer), so attachment
- * failures show as inline error text on the failing row instead of
- * toasts. When a global Toaster lands, swap these for toast.error.
+ * Attachment failures show inline error text directly on the failing row
+ * so users see which file failed alongside the action button.
  */
 
 function attachmentIcon(mimeType: string | null): LucideIcon {
@@ -1804,6 +1972,7 @@ function AttachmentList({
   if (loadError) {
     return (
       <p
+        role="alert"
         className="pt-3 text-xs text-destructive"
         data-testid="attachments-error"
       >
@@ -1890,7 +2059,13 @@ function AttachmentItem({
     setError(null)
     resolveExecutor()
       .then((executor) =>
-        getAttachmentContent(executor, account, message, attachment)
+        getAttachmentContent(
+          executor,
+          account,
+          message,
+          attachment,
+          attachmentDeps
+        )
       )
       .then((bytes) => saveAttachmentAs(attachment, bytes, attachmentDeps))
       .then((target) => {
@@ -1940,10 +2115,10 @@ function AttachmentItem({
               variant={RISK_CHIP[risk].variant}
               className="shrink-0 gap-1"
               data-testid="attachment-risk-chip"
-              aria-label={`${RISK_CHIP[risk].label} file type`}
             >
-              <ShieldAlert className="size-3" />
+              <ShieldAlert className="size-3" aria-hidden />
               {RISK_CHIP[risk].label}
+              <span className="sr-only"> file type</span>
             </Badge>
           )}
           {verdict?.verdict === "malicious" && (
@@ -1951,10 +2126,10 @@ function AttachmentItem({
               variant="destructive"
               className="shrink-0 gap-1"
               data-testid="attachment-verdict-chip"
-              aria-label="Flagged malicious by the malware lookup"
             >
-              <ShieldAlert className="size-3" />
+              <ShieldAlert className="size-3" aria-hidden />
               Malicious
+              <span className="sr-only"> by malware lookup</span>
             </Badge>
           )}
           {verdict?.verdict === "suspicious" && (
@@ -1962,10 +2137,10 @@ function AttachmentItem({
               variant="outline"
               className="shrink-0 gap-1"
               data-testid="attachment-verdict-chip"
-              aria-label="Flagged suspicious by the malware lookup"
             >
-              <ShieldAlert className="size-3" />
+              <ShieldAlert className="size-3" aria-hidden />
               Suspicious
+              <span className="sr-only"> by malware lookup</span>
             </Badge>
           )}
         </div>
@@ -1988,7 +2163,7 @@ function AttachmentItem({
             disabled={!account || busy !== null}
             onClick={() => setIcsOpen(true)}
           >
-            <CalendarPlus className="size-3.5" />
+            <CalendarPlus className="size-3.5" aria-hidden />
             Add to calendar
           </Button>
         )}
@@ -2000,17 +2175,18 @@ function AttachmentItem({
           disabled={!account || busy !== null}
           onClick={handleSave}
         >
-          <Save className="size-3.5" />
+          <Save className="size-3.5" aria-hidden />
           {busy === "save" ? "Saving…" : "Save"}
         </Button>
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
-          className="h-7"
+          className="h-7 gap-1"
           data-testid="attachment-open"
           disabled={!account || busy !== null}
           onClick={handleOpen}
         >
+          <ExternalLink className="size-3.5" aria-hidden />
           {busy === "open" ? "Opening…" : "Open"}
         </Button>
       </div>

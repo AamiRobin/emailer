@@ -222,6 +222,33 @@ describe("Composer", () => {
     expect(container.firstChild).toBeNull()
   })
 
+  it("toggles native spellcheck from the toolbar and persists the choice", async () => {
+    openComposer()
+    render(<Composer />)
+    const editorDom = getMountedEditor().view.dom
+    await waitFor(() => {
+      expect(editorDom.getAttribute("spellcheck")).toBe("true")
+    })
+    const toggle = screen.getByRole("button", { name: "Check spelling" })
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(editorDom.getAttribute("spellcheck")).toBe("false")
+    })
+    await waitFor(async () => {
+      const rows = await executor.select<{ value: string }>(
+        "SELECT value FROM settings WHERE key = $1",
+        ["mail.spellcheck"]
+      )
+      expect(rows[0] ? JSON.parse(rows[0].value) : null).toBe(false)
+    })
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(editorDom.getAttribute("spellcheck")).toBe("true")
+    })
+  })
+
   it("opens with focus in the To field and shows subject and body", () => {
     openComposer()
     render(<Composer />)
@@ -1427,8 +1454,11 @@ describe("Composer From picker (task 16.2, design D10)", () => {
   const DEFAULT_ALIAS = "team-default@example.com"
   const OTHER_ALIAS = "work-alias@example.com"
 
-  function fromSelect(): HTMLSelectElement {
-    return screen.getByLabelText("From address") as HTMLSelectElement
+  async function pickFromOption(label: string | RegExp): Promise<void> {
+    fireEvent.click(screen.getByLabelText("From address"))
+    const option = await screen.findByRole("option", { name: label })
+    fireEvent.pointerDown(option)
+    fireEvent.click(option)
   }
 
   async function seedAliases(options?: {
@@ -1485,17 +1515,15 @@ describe("Composer From picker (task 16.2, design D10)", () => {
     openComposer()
     render(<Composer />)
 
-    const select = await screen.findByLabelText("From address")
-    const labels = Array.from(select.querySelectorAll("option")).map(
-      (option) => option.textContent
-    )
-    expect(labels).toEqual([
+    const trigger = await screen.findByLabelText("From address")
+    expect(trigger.textContent).toMatch(/Account address/)
+    fireEvent.click(trigger)
+    const options = await screen.findAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
       expect.stringMatching(/Account address/),
       "Default Alias <team-default@example.com>",
       "Work Alias <work-alias@example.com>",
     ])
-    // Without a selection the bare identity is the visible value.
-    expect((select as HTMLSelectElement).value).toBe("")
   })
 
   it("renders nothing without aliases", () => {
@@ -1510,13 +1538,13 @@ describe("Composer From picker (task 16.2, design D10)", () => {
     render(<Composer />)
     await screen.findByLabelText("From address")
 
-    fireEvent.change(fromSelect(), { target: { value: OTHER_ALIAS } })
+    await pickFromOption("Work Alias <work-alias@example.com>")
     expect(useComposerStore.getState().fromAlias).toEqual({
       email: OTHER_ALIAS,
       name: "Work Alias",
     })
 
-    fireEvent.change(fromSelect(), { target: { value: "" } })
+    await pickFromOption(/Account address/)
     expect(useComposerStore.getState().fromAlias).toBeNull()
   })
 
@@ -1531,7 +1559,9 @@ describe("Composer From picker (task 16.2, design D10)", () => {
         name: "Default Alias",
       })
     })
-    expect(fromSelect().value).toBe(DEFAULT_ALIAS)
+    expect(screen.getByLabelText("From address").textContent).toContain(
+      DEFAULT_ALIAS
+    )
   })
 
   it("a reply preselects the alias the original message was addressed to", async () => {
@@ -2160,25 +2190,28 @@ describe("Composer signature selector (batch C1, fix 3)", () => {
     })
   })
 
-  function signatureSelect(): HTMLSelectElement {
-    return screen.getByLabelText("Signature") as HTMLSelectElement
+  async function pickSignature(label: string): Promise<void> {
+    fireEvent.click(screen.getByLabelText("Signature"))
+    const option = await screen.findByRole("option", { name: label })
+    fireEvent.pointerDown(option)
+    fireEvent.click(option)
   }
 
   it("offers No signature plus every account signature; a new compose starts on none", async () => {
     openComposer()
     render(<Composer />)
 
-    const select = await screen.findByLabelText("Signature")
-    const labels = Array.from(select.querySelectorAll("option")).map(
-      (option) => option.textContent
-    )
-    expect(labels).toEqual([
+    const trigger = await screen.findByLabelText("Signature")
+    expect(trigger.textContent).toContain("No signature")
+    expect(useComposerStore.getState().signatureSelection).toBeNull()
+
+    fireEvent.click(trigger)
+    const options = await screen.findAllByRole("option")
+    expect(options.map((option) => option.textContent)).toEqual([
       "No signature",
       `First <${accountId}@example.com>`,
       `${otherAccountId}@example.com`,
     ])
-    expect((select as HTMLSelectElement).value).toBe("")
-    expect(useComposerStore.getState().signatureSelection).toBeNull()
   })
 
   it("is hidden when no account has a signature to offer", async () => {
@@ -2201,7 +2234,7 @@ describe("Composer signature selector (batch C1, fix 3)", () => {
     })
     await screen.findByLabelText("Signature")
 
-    fireEvent.change(signatureSelect(), { target: { value: otherAccountId } })
+    await pickSignature(`${otherAccountId}@example.com`)
     let html = useComposerStore.getState().html
     expect(html).toContain('class="emailer-signature"')
     expect(html).toContain("Second account sig")
@@ -2210,7 +2243,7 @@ describe("Composer signature selector (batch C1, fix 3)", () => {
     )
     expect(useComposerStore.getState().signatureSelection).toBe(otherAccountId)
 
-    fireEvent.change(signatureSelect(), { target: { value: "" } })
+    await pickSignature("No signature")
     html = useComposerStore.getState().html
     expect(html).not.toContain("emailer-signature")
     expect(html).toContain("Hello there")
@@ -2225,10 +2258,8 @@ describe("Composer signature selector (batch C1, fix 3)", () => {
     })
     await screen.findByLabelText("Signature")
 
-    fireEvent.change(signatureSelect(), { target: { value: accountId } })
-    fireEvent.change(signatureSelect(), {
-      target: { value: otherAccountId },
-    })
+    await pickSignature(`First <${accountId}@example.com>`)
+    await pickSignature(`${otherAccountId}@example.com`)
 
     const html = useComposerStore.getState().html
     expect(html).toContain("Second account sig")
@@ -2249,7 +2280,7 @@ describe("Composer signature selector (batch C1, fix 3)", () => {
     })
     await screen.findByLabelText("Signature")
 
-    fireEvent.change(signatureSelect(), { target: { value: accountId } })
+    await pickSignature(`First <${accountId}@example.com>`)
 
     const html = useComposerStore.getState().html
     const body = html.indexOf("My reply")

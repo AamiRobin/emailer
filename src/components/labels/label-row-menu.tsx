@@ -34,10 +34,10 @@ export function LabelRowMenu({
           <button
             type="button"
             aria-label={`Options for ${label.name}`}
-            className={buttonVariants({
+            className={`${buttonVariants({
               variant: "ghost",
               size: "icon-sm",
-            })}
+            })} opacity-0 transition-opacity group-hover/label:opacity-100 group-focus-within/label:opacity-100 hover:opacity-100 focus-visible:opacity-100 aria-expanded:opacity-100 data-[popup-open]:opacity-100`}
           >
             <EllipsisVertical className="text-muted-foreground" />
           </button>

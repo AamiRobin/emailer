@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button"
 import { getExecutor } from "@/services/db/executor"
 import type { ThreadRow } from "@/services/db/threads"
 import { listRecentThreadsByParticipant } from "@/services/db/threads"
+import { applyAutoCopiesToComposer } from "@/services/composer/auto-copies"
 import { useComposerStore } from "@/stores/composer-store"
 import { useUiStore } from "@/stores/ui-store"
 
@@ -142,6 +143,7 @@ export function ContactSidebar({
             composer.setTo(
               name?.trim() ? [{ name: name.trim(), email }] : [{ email }]
             )
+            applyAutoCopiesToComposer(accountId)
             useUiStore.getState().setComposerOpen(true)
           }}
         >

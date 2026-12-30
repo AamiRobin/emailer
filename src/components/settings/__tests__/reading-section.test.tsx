@@ -5,16 +5,16 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
 
 import type { SqlExecutor } from "@/services/db/executor"
 
 /**
- * Reading settings section tests (task 1.4, settings spec). Same
- * executor-injection pattern as the notifications-section suite: the
- * executor module is mocked to hand every consumer the shared seeded
- * node:sqlite executor, and the section round-trips the
- * mark-as-read-on-open toggle through the real preferences service.
+ * Reading settings section tests (task 1.4 + parity round 4):
+ * - mark-as-read timing (immediate / 2s / 5s / never) round-trips through
+ *   the real preferences service and mirrors the legacy boolean;
+ * - the allowed-senders list loads from image_allowlist and revokes rows.
  */
 
 const executorHolder = vi.hoisted(() => ({
@@ -38,13 +38,32 @@ import {
   type TestExecutor,
 } from "@/services/db/__tests__/test-executor"
 import {
+  allowSender,
+  listAllowedSenders,
+} from "@/services/db/image-allowlist"
+import {
   getMarkReadOnOpen,
-  setMarkReadOnOpenPreference,
+  getMarkReadTiming,
+  setMarkReadTimingPreference,
 } from "@/services/settings/preferences"
 import { DEFAULT_VIEW, useUiStore } from "@/stores/ui-store"
 import { ReadingSection } from "../reading-section"
 
-describe("ReadingSection mark-as-read-on-open (task 1.4)", () => {
+function chooseOption(option: HTMLElement): void {
+  fireEvent.pointerDown(option)
+  fireEvent.click(option)
+}
+
+async function openTimingOptions(): Promise<HTMLElement> {
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "Mark as read on open" })
+  )
+  const listbox = (await screen.findAllByRole("listbox")).at(-1)
+  if (!listbox) throw new Error("select listbox did not open")
+  return listbox
+}
+
+describe("ReadingSection", () => {
   let executor: TestExecutor
 
   beforeEach(() => {
@@ -62,44 +81,64 @@ describe("ReadingSection mark-as-read-on-open (task 1.4)", () => {
     executor.close()
   })
 
-  it("defaults to on and reflects a persisted off row", async () => {
+  it("defaults to immediate and reflects a persisted timing", async () => {
     render(<ReadingSection />)
-    const toggle = screen.getByRole("switch", {
+    const select = screen.getByRole("combobox", {
       name: "Mark as read on open",
     })
     await waitFor(() => {
-      expect(toggle.getAttribute("aria-checked")).toBe("true")
+      expect(select.textContent).toContain("Immediately")
     })
 
     cleanup()
-    await setMarkReadOnOpenPreference(executor, false)
+    await setMarkReadTimingPreference(executor, "5s")
     render(<ReadingSection />)
-    const persisted = screen.getByRole("switch", {
+    const persisted = screen.getByRole("combobox", {
       name: "Mark as read on open",
     })
     await waitFor(() => {
-      expect(persisted.getAttribute("aria-checked")).toBe("false")
+      expect(persisted.textContent).toContain("After 5 seconds")
     })
   })
 
-  it("persists the toggle", async () => {
+  it("persists the picked timing and mirrors the legacy boolean", async () => {
     render(<ReadingSection />)
-    const toggle = screen.getByRole("switch", {
-      name: "Mark as read on open",
-    })
-    await waitFor(() => {
-      expect(toggle.getAttribute("aria-checked")).toBe("true")
-    })
-
-    fireEvent.click(toggle)
-    await waitFor(() => {
-      expect(toggle.getAttribute("aria-checked")).toBe("false")
+    const options = await openTimingOptions()
+    chooseOption(within(options).getByRole("option", { name: "Never" }))
+    await waitFor(async () => {
+      expect(await getMarkReadTiming(executor)).toBe("never")
     })
     expect(await getMarkReadOnOpen(executor)).toBe(false)
 
-    fireEvent.click(toggle)
+    const again = await openTimingOptions()
+    chooseOption(
+      within(again).getByRole("option", { name: "After 2 seconds" })
+    )
     await waitFor(async () => {
-      expect(await getMarkReadOnOpen(executor)).toBe(true)
+      expect(await getMarkReadTiming(executor)).toBe("2s")
     })
+    expect(await getMarkReadOnOpen(executor)).toBe(true)
+  })
+
+  it("lists allowed senders and revokes one", async () => {
+    await executor.execute(
+      "INSERT INTO accounts (id, type, email) VALUES ($1, 'imap', $2)",
+      ["acc-1", "me@example.com"]
+    )
+    await allowSender(executor, "acc-1", "News@Example.com")
+
+    render(<ReadingSection />)
+    expect(await screen.findByText("news@example.com")).toBeTruthy()
+    expect(screen.getByText("me@example.com")).toBeTruthy()
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Remove news@example.com from me@example.com",
+      })
+    )
+    await waitFor(() => {
+      expect(screen.queryByText("news@example.com")).toBeNull()
+    })
+    expect(await listAllowedSenders(executor)).toEqual([])
   })
 })

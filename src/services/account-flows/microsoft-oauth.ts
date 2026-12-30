@@ -55,14 +55,19 @@ export const MICROSOFT_AUTH_ENDPOINT =
 
 /**
  * The mail grant (design D2): read/write mail, send as the user, read
- * the profile to identify the account, and offline_access so the consent
- * yields a refresh token. Graph calendar scope is requested by a
- * SEPARATE consent round when adding a Graph calendar source (task 3.6;
- * refresh tokens bind to scope sets, same rationale as Google).
+ * the profile to identify the account, offline_access so the consent
+ * yields a refresh token, and MailboxSettings.ReadWrite for the
+ * server-side automatic-replies dialog. Graph calendar scope is
+ * requested by a SEPARATE consent round when adding a Graph calendar
+ * source (task 3.6; refresh tokens bind to scope sets, same rationale as
+ * Google). Accounts authorized before MailboxSettings.ReadWrite was
+ * added still connect (REQUIRED_MAIL_SCOPES unchanged); the auto-reply
+ * dialog explains that re-authentication is needed if Graph denies it.
  */
 export const MICROSOFT_SCOPES = [
   "Mail.ReadWrite",
   "Mail.Send",
+  "MailboxSettings.ReadWrite",
   "User.Read",
   "offline_access",
 ]

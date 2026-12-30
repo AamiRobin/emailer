@@ -179,6 +179,6 @@ mod tests {
         let entry = test_account_entry();
         entry.delete_credential().ok();
         assert!(matches!(entry.get_secret(), Err(keyring::Error::NoEntry)));
-        assert!(TEST_KEY_B64.len() % 4 == 0); // sanity: valid base64 shape
+        assert!(TEST_KEY_B64.len().is_multiple_of(4)); // sanity: valid base64 shape
     }
 }

@@ -112,7 +112,7 @@ function LabelDropTarget({
       data-label-drop-target={labelId}
       data-drag-over={isOver ? "true" : "false"}
       className={cn(
-        "flex w-full items-center gap-0.5 rounded-md",
+        "group/label flex w-full items-center gap-0.5 rounded-md pr-0.5",
         isOver && "bg-accent ring-2 ring-ring/50"
       )}
     >
@@ -294,7 +294,10 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
   const labelNodes = buildLabelHierarchy(labels)
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-1 py-2">
+    <aside
+      aria-label="Sidebar"
+      className="flex min-h-0 flex-1 flex-col gap-1 py-2"
+    >
       {/* Compose — the composer itself lands with task 8.1, which consumes
           uiStore.composerOpen; until then setting the flag is a no-op. */}
       {isCollapsed ? (
@@ -326,16 +329,17 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
         </div>
       )}
       <Separator />
-      <ScrollArea className="min-h-0 flex-1">
-        {/* justify-items-center: grid cells stretch by default, which
-            pins the icon buttons to the rail's left edge when collapsed. */}
-        <nav
-          aria-label="Folders"
-          className={cn(
-            "grid items-start gap-0.5 p-2",
-            isCollapsed && "justify-items-center"
-          )}
-        >
+      <div className="relative min-h-0 flex-1">
+        <ScrollArea className="h-full">
+          {/* justify-items-center: grid cells stretch by default, which
+              pins the icon buttons to the rail's left edge when collapsed. */}
+          <nav
+            aria-label="Folders"
+            className={cn(
+              "grid items-start gap-0 px-2 py-1",
+              isCollapsed && "justify-items-center"
+            )}
+          >
           {/* Unified inbox (task 9.2): aggregates the active accounts'
               inboxes through the ui-store list-scope override — the view
               selection stays untouched, so any folder/label/search click
@@ -467,12 +471,89 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 <BellRing />
                 Nudges
                 {nudgeCount > 0 && (
-                  <span className="ml-auto rounded-full bg-muted px-1.5 text-xs font-medium text-muted-foreground tabular-nums">
+                  <span
+                    className={cn(
+                      "ml-auto rounded-full px-1.5 text-xs font-medium tabular-nums",
+                      nudgesActive
+                        ? "bg-background text-foreground"
+                        : "bg-muted text-muted-foreground"
+                    )}
+                  >
                     {nudgeCount}
                   </span>
                 )}
               </button>
             ))}
+          {(unifiedAvailable || priorityAvailable || nudgesAvailable) && (
+            <Separator className="my-0.5" />
+          )}
+          {FOLDER_ITEMS.map((item) =>
+            isCollapsed ? (
+              <Tooltip key={item.countKey}>
+                <TooltipTrigger
+                  render={
+                    <button
+                      type="button"
+                      aria-label={item.title}
+                      aria-current={
+                        isFolderActive(view, item.folder) ? "true" : undefined
+                      }
+                      className={cn(
+                        buttonVariants({ variant: "ghost", size: "icon-lg" }),
+                        "mx-auto",
+                        isFolderActive(view, item.folder) &&
+                          "bg-muted text-foreground"
+                      )}
+                      onClick={() => selectFolder(item.folder)}
+                    >
+                      <item.icon />
+                    </button>
+                  }
+                />
+                <TooltipContent side="right" className="gap-2">
+                  {item.title}
+                  {counts[item.countKey] > 0 && (
+                    <span className="text-muted-foreground tabular-nums">
+                      {counts[item.countKey]}
+                    </span>
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            ) : (
+              <button
+                key={item.countKey}
+                type="button"
+                aria-current={
+                  isFolderActive(view, item.folder) ? "true" : undefined
+                }
+                className={cn(
+                  buttonVariants({ variant: "ghost", size: "sm" }),
+                  "w-full justify-start",
+                  isFolderActive(view, item.folder) &&
+                    "bg-muted text-foreground"
+                )}
+                onClick={() => selectFolder(item.folder)}
+              >
+                <item.icon />
+                {item.title}
+                {counts[item.countKey] > 0 && (
+                  <span
+                    className={cn(
+                      "ml-auto rounded-full px-1.5 text-xs font-medium tabular-nums",
+                      isFolderActive(view, item.folder)
+                        ? "bg-background text-foreground"
+                        : "bg-muted text-muted-foreground"
+                    )}
+                  >
+                    {counts[item.countKey]}
+                  </span>
+                )}
+              </button>
+            )
+          )}
+          {(contactsAvailable || attachmentsAvailable || calendarAvailable) && (
+            <Separator className="my-0.5" />
+          )}
           {/* Contacts (task 20.2): the cross-account address book behind
               the ui-store "contacts" view — the settings-style full-pane
               browser (search/detail/edit/compose/delete). Renders with 1+
@@ -600,63 +681,6 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 Calendar
               </button>
             ))}
-          {FOLDER_ITEMS.map((item) =>
-            isCollapsed ? (
-              <Tooltip key={item.countKey}>
-                <TooltipTrigger
-                  render={
-                    <button
-                      type="button"
-                      aria-label={item.title}
-                      aria-current={
-                        isFolderActive(view, item.folder) ? "true" : undefined
-                      }
-                      className={cn(
-                        buttonVariants({ variant: "ghost", size: "icon-lg" }),
-                        "mx-auto",
-                        isFolderActive(view, item.folder) &&
-                          "bg-muted text-foreground"
-                      )}
-                      onClick={() => selectFolder(item.folder)}
-                    >
-                      <item.icon />
-                    </button>
-                  }
-                />
-                <TooltipContent side="right" className="gap-2">
-                  {item.title}
-                  {counts[item.countKey] > 0 && (
-                    <span className="text-muted-foreground tabular-nums">
-                      {counts[item.countKey]}
-                    </span>
-                  )}
-                </TooltipContent>
-              </Tooltip>
-            ) : (
-              <button
-                key={item.countKey}
-                type="button"
-                aria-current={
-                  isFolderActive(view, item.folder) ? "true" : undefined
-                }
-                className={cn(
-                  buttonVariants({ variant: "ghost", size: "sm" }),
-                  "w-full justify-start",
-                  isFolderActive(view, item.folder) &&
-                    "bg-muted text-foreground"
-                )}
-                onClick={() => selectFolder(item.folder)}
-              >
-                <item.icon />
-                {item.title}
-                {counts[item.countKey] > 0 && (
-                  <span className="ml-auto rounded-full bg-muted px-1.5 text-xs font-medium text-muted-foreground tabular-nums">
-                    {counts[item.countKey]}
-                  </span>
-                )}
-              </button>
-            )
-          )}
         </nav>
         {/* Scheduled sends (tasks 10.1/10.3): the sidebar entry opens the
             dialog listing pending sends (edit/cancel) plus sent/failed
@@ -692,9 +716,9 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
         {!isCollapsed && (
           <>
             <Separator />
-            <nav aria-label="Labels" className="grid items-start gap-0.5 p-2">
+            <nav aria-label="Labels" className="grid items-start gap-0 px-2 py-1">
               <div className="flex items-center justify-between gap-1 pr-0.5">
-                <p className="px-2 py-1 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                <p className="px-2.5 py-0.5 text-xs font-medium tracking-wide text-muted-foreground uppercase">
                   Labels
                 </p>
                 <Tooltip>
@@ -714,6 +738,11 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                   <TooltipContent side="right">New label</TooltipContent>
                 </Tooltip>
               </div>
+              {labelNodes.length === 0 && (
+                <p className="px-2.5 py-1 text-xs text-muted-foreground">
+                  No labels yet
+                </p>
+              )}
               {labelNodes.map(({ label, depth, display }) => (
                 <LabelDropTarget key={label.id} labelId={label.id}>
                   <button
@@ -729,10 +758,15 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                     )}
                     onClick={() => selectLabel(label)}
                   >
-                    <span
-                      aria-hidden
-                      className={cn("shrink-0", DEPTH_SPACERS[depth] ?? "w-12")}
-                    />
+                    {depth > 0 && (
+                      <span
+                        aria-hidden
+                        className={cn(
+                          "shrink-0",
+                          DEPTH_SPACERS[depth] ?? "w-12"
+                        )}
+                      />
+                    )}
                     {/* Data-color exception: label.color is user content from
                         the DB (e.g. a Gmail hex string imported by sync or a
                         var(--chart-N) token reference) — rendered as-is, like
@@ -767,7 +801,13 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
             </nav>
           </>
         )}
-      </ScrollArea>
+          <div className="h-8" aria-hidden />
+        </ScrollArea>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent"
+        />
+      </div>
       <Separator />
       {/* Footer: settings + collapse only. The sync/queue indicators live
           in the shell's bottom status bar (status-bar.tsx). */}
@@ -804,7 +844,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
             aria-current={view.kind === "settings" ? "true" : undefined}
             className={cn(
               buttonVariants({ variant: "ghost", size: "sm" }),
-              "shrink-0 justify-start",
+              "h-8 shrink-0 justify-start",
               view.kind === "settings" && "bg-muted text-foreground"
             )}
             onClick={() => setView({ kind: "settings" })}
@@ -832,9 +872,9 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
               </Button>
             }
           />
-          {isCollapsed && (
-            <TooltipContent side="right">Expand sidebar</TooltipContent>
-          )}
+          <TooltipContent side={isCollapsed ? "right" : "top"}>
+            {isCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+          </TooltipContent>
         </Tooltip>
       </div>
       {/* Label CRUD (task 10.4). Keying the dialog by mode + label remounts
@@ -865,6 +905,6 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
           if (!open) setDeletingLabel(null)
         }}
       />
-    </div>
+    </aside>
   )
 }

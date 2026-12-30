@@ -1064,21 +1064,23 @@ END:VCALENDAR\r\n";
 
         // REQUEST: parseable, METHOD:REQUEST, carries the invitation's
         // attendees (the round-trip the REPLY parse path must accept).
-        let mut invitation = IcsEvent::default();
-        invitation.dt_end = Some(IcsDateTime {
-            raw: "20260918T150000Z".to_string(),
-            all_day: false,
-            utc: true,
-            tzid: None,
-            epoch_seconds: Some(1_789_743_600),
-        });
-        invitation.summary = Some("Quarterly sync".to_string());
-        invitation.location = Some("Room 4".to_string());
-        invitation.attendees = vec![IcsPerson {
-            name: Some("Bob Attendee".to_string()),
-            email: Some("bob@attendee.example".to_string()),
-            partstat: Some("NEEDS-ACTION".to_string()),
-        }];
+        let invitation = IcsEvent {
+            dt_end: Some(IcsDateTime {
+                raw: "20260918T150000Z".to_string(),
+                all_day: false,
+                utc: true,
+                tzid: None,
+                epoch_seconds: Some(1_789_743_600),
+            }),
+            summary: Some("Quarterly sync".to_string()),
+            location: Some("Room 4".to_string()),
+            attendees: vec![IcsPerson {
+                name: Some("Bob Attendee".to_string()),
+                email: Some("bob@attendee.example".to_string()),
+                partstat: Some("NEEDS-ACTION".to_string()),
+            }],
+            ..Default::default()
+        };
         let request = build_request(
             &reply_request("round@example.com"),
             &invitation,

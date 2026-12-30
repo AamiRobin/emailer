@@ -1,8 +1,18 @@
 import { useState } from "react"
-import { CirclePlus, KeyRound, Trash2, TriangleAlert } from "lucide-react"
+import {
+  CalendarClock,
+  CirclePlus,
+  Info,
+  KeyRound,
+  Trash2,
+  TriangleAlert,
+  Users,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { AddAccountDialog } from "@/components/accounts/add-account-dialog"
+import { AutoCopiesDialog } from "@/components/accounts/auto-copies-dialog"
+import { AutoReplyDialog } from "@/components/accounts/auto-reply-dialog"
 import { ReauthDialog } from "@/components/accounts/reauth-dialog"
 import { RemoveAccountDialog } from "@/components/accounts/remove-account-dialog"
 import {
@@ -27,15 +37,25 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
+import { Switch } from "@/components/ui/switch"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import { ProviderIcon } from "@/components/providers/provider-icon"
 import { providerBrandName } from "@/components/providers/provider-brands"
 import { ProfilesEditor } from "@/components/settings/profiles-editor"
 import { brandForAccount } from "@/services/account-flows"
 import { getExecutor } from "@/services/db/executor"
 import {
+  normalizeSyncIntervalMinutes,
+  setAccountInstantUpdates,
   setAccountReminderLeadMinutes,
+  setAccountSyncIntervalMinutes,
   updateHistoryWindow,
 } from "@/services/db/accounts"
+import { idleWatcher } from "@/services/sync/idle-watcher"
 import {
   enqueueHistoryBackfill,
 } from "@/services/queue/operation"
@@ -110,6 +130,20 @@ function leadToValue(minutes: number | null | undefined): string {
     : "off"
 }
 
+/** Background sync cadence choices (parity round 4); "0" = manual only. */
+const CHECK_INTERVAL_ITEMS: Record<string, string> = {
+  "1": "Every minute",
+  "5": "Every 5 minutes",
+  "15": "Every 15 minutes",
+  "30": "Every 30 minutes",
+  "60": "Every hour",
+  "0": "Manual only",
+}
+
+function intervalToValue(minutes: number | undefined): string {
+  return String(normalizeSyncIntervalMinutes(minutes))
+}
+
 /** A widening awaiting its backfill confirmation. */
 interface BackfillPrompt {
   accountId: string
@@ -126,146 +160,272 @@ function AccountRow({
   onReauth,
   onWindowChange,
   onLeadChange,
+  onIntervalChange,
+  onInstantChange,
+  onAutoReply,
+  onAutoCopies,
 }: {
   account: AccountInfo
   onRemove: (account: AccountInfo) => void
   onReauth: (account: AccountInfo) => void
+  onAutoReply: (account: AccountInfo) => void
+  onAutoCopies: (account: AccountInfo) => void
   onWindowChange: (
     account: AccountInfo,
     next: HistoryWindowSetting
   ) => Promise<void>
   onLeadChange: (account: AccountInfo, next: number | null) => Promise<void>
+  onIntervalChange: (account: AccountInfo, next: number) => Promise<void>
+  onInstantChange: (account: AccountInfo, next: boolean) => Promise<void>
 }) {
   const brand = brandForAccount(account.type, account.email)
   const [savingWindow, setSavingWindow] = useState(false)
   const [savingLead, setSavingLead] = useState(false)
+  const [savingInterval, setSavingInterval] = useState(false)
+  const [savingInstant, setSavingInstant] = useState(false)
   return (
     <div
       data-testid="settings-account-row"
-      className="flex items-center gap-3 py-2.5"
+      className="space-y-3 rounded-lg border bg-card/50 p-4"
     >
-      <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2 text-sm font-medium text-foreground">
-          <ProviderIcon provider={brand} className="size-4" />
-          <span className="truncate">{account.email}</span>
-        </p>
-        <p className="text-xs text-muted-foreground">
-          {account.displayName ?? "No display name"}
-        </p>
-      </div>
-      {/* First-sync download window (task 3.1, D6): compact per-row pick;
-          the widening-backfill offer opens from the shared dialog below. */}
-      <div className="flex items-center gap-1.5">
-        <span className="text-xs text-muted-foreground">First sync</span>
-        <Select
-          items={WINDOW_ITEMS}
-          value={settingToValue(account.historyWindow ?? null)}
-          disabled={savingWindow}
-          onValueChange={(next) => {
-            if (typeof next !== "string") return
-            const setting = valueToSetting(next)
-            if (setting === account.historyWindow) return
-            setSavingWindow(true)
-            void onWindowChange(account, setting)
-              .catch((error: unknown) => {
-                console.warn(
-                  `[accounts] history window change for ${account.id} failed`,
-                  error
-                )
-              })
-              .finally(() => setSavingWindow(false))
-          }}
-        >
-          <SelectTrigger
-            aria-label={`First sync download window for ${account.email}`}
-            data-testid={`history-window-${account.id}`}
-            className="w-28"
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <ProviderIcon provider={brand} className="size-4 shrink-0" />
+            <p className="ui-selectable truncate text-sm font-medium text-foreground">
+              {account.email}
+            </p>
+            <Badge variant="outline">
+              {providerBrandName(brand) ?? "IMAP"}
+            </Badge>
+            {account.status === "auth-error" ? (
+              <Badge variant="destructive">
+                <TriangleAlert data-icon="inline-start" aria-hidden />
+                Sign-in error
+              </Badge>
+            ) : (
+              account.unreadCount > 0 && (
+                <Badge
+                  variant="secondary"
+                  aria-label={`${account.unreadCount} unread`}
+                >
+                  {account.unreadCount} unread
+                </Badge>
+              )
+            )}
+          </div>
+          <p className="mt-0.5 pl-6 text-xs text-muted-foreground">
+            {account.displayName ?? "No display name"}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {(account.type === "gmail" || account.type === "microsoft") && (
+            <Button
+              variant="ghost"
+              size="sm"
+              data-testid={`auto-reply-${account.id}`}
+              onClick={() => onAutoReply(account)}
+            >
+              <CalendarClock />
+              Auto-reply
+            </Button>
+          )}
+          <Button
+            variant="ghost"
             size="sm"
+            data-testid={`auto-copies-${account.id}`}
+            onClick={() => onAutoCopies(account)}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {(
-              [...HISTORY_WINDOWS, ALL_HISTORY_VALUE] as (
-                | HistoryWindow
-                | typeof ALL_HISTORY_VALUE
-              )[]
-            ).map((item) => (
-              <SelectItem key={item} value={item}>
-                {WINDOW_ITEMS[item]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-      {/* Meeting-reminder lead (task 8.5, D5): per-account, default Off;
-          the scheduler reads the row directly each pass. */}
-      <div className="flex items-center gap-1.5">
-        <span className="text-xs text-muted-foreground">Reminders</span>
-        <Select
-          items={REMINDER_LEAD_ITEMS}
-          value={leadToValue(account.reminderLeadMinutes)}
-          disabled={savingLead}
-          onValueChange={(next) => {
-            if (typeof next !== "string") return
-            const minutes = next === "off" ? null : Number(next)
-            if (minutes === account.reminderLeadMinutes) return
-            setSavingLead(true)
-            void onLeadChange(account, minutes)
-              .catch((error: unknown) => {
-                console.warn(
-                  `[accounts] reminder lead change for ${account.id} failed`,
-                  error
-                )
-              })
-              .finally(() => setSavingLead(false))
-          }}
-        >
-          <SelectTrigger
-            aria-label={`Meeting reminder lead for ${account.email}`}
-            data-testid={`reminder-lead-${account.id}`}
-            className="w-28"
+            <Users />
+            Auto Cc/Bcc
+          </Button>
+          {account.status === "auth-error" && (
+            <Button variant="ghost" size="sm" onClick={() => onReauth(account)}>
+              <KeyRound />
+              Re-authenticate
+            </Button>
+          )}
+          <Button
+            variant="ghost"
             size="sm"
+            className="text-muted-foreground hover:text-destructive"
+            onClick={() => onRemove(account)}
           >
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {Object.keys(REMINDER_LEAD_ITEMS).map((item) => (
-              <SelectItem key={item} value={item}>
-                {REMINDER_LEAD_ITEMS[item]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+            <Trash2 />
+            Remove
+          </Button>
+        </div>
       </div>
-      {account.status === "auth-error" ? (
-        <Badge variant="destructive">
-          <TriangleAlert data-icon="inline-start" aria-hidden />
-          Sign-in error
-        </Badge>
-      ) : (
-        account.unreadCount > 0 && (
-          <Badge
-            variant="secondary"
-            aria-label={`${account.unreadCount} unread`}
+
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t pt-3">
+        {/* First-sync download window (task 3.1, D6): compact per-row pick;
+            the widening-backfill offer opens from the shared dialog below. */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="shrink-0 text-xs text-muted-foreground">First sync</span>
+          <Select
+            items={WINDOW_ITEMS}
+            value={settingToValue(account.historyWindow ?? null)}
+            disabled={savingWindow}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              const setting = valueToSetting(next)
+              if (setting === account.historyWindow) return
+              setSavingWindow(true)
+              void onWindowChange(account, setting)
+                .catch((error: unknown) => {
+                  console.warn(
+                    `[accounts] history window change for ${account.id} failed`,
+                    error
+                  )
+                  toast.error("Could not update first sync window")
+                })
+                .finally(() => setSavingWindow(false))
+            }}
           >
-            {account.unreadCount} unread
-          </Badge>
-        )
-      )}
-      {/* Brand name when the provider is known ("Outlook"), else the
-          generic IMAP label. Gmail accounts always resolve to "Gmail". */}
-      <Badge variant="outline">{providerBrandName(brand) ?? "IMAP"}</Badge>
-      {account.status === "auth-error" && (
-        <Button variant="ghost" size="sm" onClick={() => onReauth(account)}>
-          <KeyRound />
-          Re-authenticate
-        </Button>
-      )}
-      <Button variant="ghost" size="sm" onClick={() => onRemove(account)}>
-        <Trash2 />
-        Remove
-      </Button>
+            <SelectTrigger
+              aria-label={`First sync download window for ${account.email}`}
+              data-testid={`history-window-${account.id}`}
+              className="w-28"
+              size="sm"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {(
+                [...HISTORY_WINDOWS, ALL_HISTORY_VALUE] as (
+                  | HistoryWindow
+                  | typeof ALL_HISTORY_VALUE
+                )[]
+              ).map((item) => (
+                <SelectItem key={item} value={item}>
+                  {WINDOW_ITEMS[item]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {/* Meeting-reminder lead (task 8.5, D5): per-account, default Off;
+            the scheduler reads the row directly each pass. */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="shrink-0 text-xs text-muted-foreground">Reminders</span>
+          <Select
+            items={REMINDER_LEAD_ITEMS}
+            value={leadToValue(account.reminderLeadMinutes)}
+            disabled={savingLead}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              const minutes = next === "off" ? null : Number(next)
+              if (minutes === account.reminderLeadMinutes) return
+              setSavingLead(true)
+              void onLeadChange(account, minutes)
+                .catch((error: unknown) => {
+                  console.warn(
+                    `[accounts] reminder lead change for ${account.id} failed`,
+                    error
+                  )
+                  toast.error("Could not update meeting reminder lead")
+                })
+                .finally(() => setSavingLead(false))
+            }}
+          >
+            <SelectTrigger
+              aria-label={`Meeting reminder lead for ${account.email}`}
+              data-testid={`reminder-lead-${account.id}`}
+              className="w-36"
+              size="sm"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.keys(REMINDER_LEAD_ITEMS).map((item) => (
+                <SelectItem key={item} value={item}>
+                  {REMINDER_LEAD_ITEMS[item]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {/* Per-account background cadence (parity round 4): 0 = manual only. */}
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span className="shrink-0 text-xs text-muted-foreground">Check</span>
+          <Select
+            items={CHECK_INTERVAL_ITEMS}
+            value={intervalToValue(account.syncIntervalMinutes)}
+            disabled={savingInterval}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              const minutes = Number(next)
+              if (
+                String(minutes) === intervalToValue(account.syncIntervalMinutes)
+              )
+                return
+              setSavingInterval(true)
+              void onIntervalChange(account, minutes)
+                .catch((error: unknown) => {
+                  console.warn(
+                    `[accounts] sync interval change for ${account.id} failed`,
+                    error
+                  )
+                  toast.error("Could not update check interval")
+                })
+                .finally(() => setSavingInterval(false))
+            }}
+          >
+            <SelectTrigger
+              aria-label={`Check for new mail for ${account.email}`}
+              data-testid={`sync-interval-${account.id}`}
+              className="w-36"
+              size="sm"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.keys(CHECK_INTERVAL_ITEMS).map((item) => (
+                <SelectItem key={item} value={item}>
+                  {CHECK_INTERVAL_ITEMS[item]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        {/* IMAP instant updates (IDLE watcher) — IMAP accounts only. */}
+        {account.type === "imap" && (
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span className="inline-flex cursor-help items-center gap-1 text-xs text-muted-foreground">
+                    Instant
+                    <Info className="size-3" aria-hidden />
+                  </span>
+                }
+              />
+              <TooltipContent side="top">
+                Keep an IMAP IDLE connection open for near-instant mail arrival
+              </TooltipContent>
+            </Tooltip>
+            <Switch
+              aria-label={`Instant updates for ${account.email}`}
+              data-testid={`instant-updates-${account.id}`}
+              checked={account.instantUpdates !== false}
+              disabled={savingInstant}
+              onCheckedChange={(checked) => {
+                if (checked === (account.instantUpdates !== false)) return
+                setSavingInstant(true)
+                void onInstantChange(account, checked)
+                  .catch((error: unknown) => {
+                    console.warn(
+                      `[accounts] instant updates change for ${account.id} failed`,
+                      error
+                    )
+                    toast.error("Could not update instant mail setting")
+                  })
+                  .finally(() => setSavingInstant(false))
+              }}
+            />
+          </div>
+        )}
+      </div>
     </div>
   )
 }
@@ -275,6 +435,12 @@ export function AccountsSection() {
   const [addOpen, setAddOpen] = useState(false)
   const [removeTarget, setRemoveTarget] = useState<AccountInfo | null>(null)
   const [reauthTarget, setReauthTarget] = useState<AccountInfo | null>(null)
+  const [autoReplyTarget, setAutoReplyTarget] = useState<AccountInfo | null>(
+    null
+  )
+  const [autoCopiesTarget, setAutoCopiesTarget] = useState<AccountInfo | null>(
+    null
+  )
   const [backfillPrompt, setBackfillPrompt] = useState<BackfillPrompt | null>(
     null
   )
@@ -315,6 +481,29 @@ export function AccountsSection() {
     const executor = getExecutor()
     await setAccountReminderLeadMinutes(executor, account.id, next)
     await useAccountStore.getState().reload()
+  }
+
+  /** Persist the per-account sync cadence and let the IDLE watcher
+   * re-align (manual-only accounts stop watching, per Flectar behavior). */
+  async function handleIntervalChange(
+    account: AccountInfo,
+    next: number
+  ): Promise<void> {
+    const executor = getExecutor()
+    await setAccountSyncIntervalMinutes(executor, account.id, next)
+    await useAccountStore.getState().reload()
+    void idleWatcher.reconcile().catch(() => {})
+  }
+
+  /** Persist the IMAP IDLE opt-in and start/stop its watcher right away. */
+  async function handleInstantChange(
+    account: AccountInfo,
+    next: boolean
+  ): Promise<void> {
+    const executor = getExecutor()
+    await setAccountInstantUpdates(executor, account.id, next)
+    await useAccountStore.getState().reload()
+    void idleWatcher.reconcile().catch(() => {})
   }
 
   /**
@@ -376,7 +565,7 @@ export function AccountsSection() {
           No accounts yet. Add one to start syncing mail.
         </p>
       ) : (
-        <div className="divide-y divide-border">
+        <div className="space-y-3">
           {accounts.map((account) => (
             <AccountRow
               key={account.id}
@@ -385,6 +574,10 @@ export function AccountsSection() {
               onReauth={setReauthTarget}
               onWindowChange={handleWindowChange}
               onLeadChange={handleReminderLeadChange}
+              onIntervalChange={handleIntervalChange}
+              onInstantChange={handleInstantChange}
+              onAutoReply={setAutoReplyTarget}
+              onAutoCopies={setAutoCopiesTarget}
             />
           ))}
         </div>
@@ -406,6 +599,26 @@ export function AccountsSection() {
           if (!open) setReauthTarget(null)
         }}
       />
+      {autoReplyTarget && (
+        <AutoReplyDialog
+          key={`auto-reply-${autoReplyTarget.id}`}
+          account={autoReplyTarget}
+          open
+          onOpenChange={(open) => {
+            if (!open) setAutoReplyTarget(null)
+          }}
+        />
+      )}
+      {autoCopiesTarget && (
+        <AutoCopiesDialog
+          key={`auto-copies-${autoCopiesTarget.id}`}
+          account={autoCopiesTarget}
+          open
+          onOpenChange={(open) => {
+            if (!open) setAutoCopiesTarget(null)
+          }}
+        />
+      )}
       <RemoveAccountDialog
         key={`remove-${removeTarget?.id ?? "closed"}`}
         account={removeTarget}

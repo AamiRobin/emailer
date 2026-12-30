@@ -425,6 +425,144 @@ describe("calendar view (task 5.3)", () => {
   })
 })
 
+describe("event details: .ics export", () => {
+  it("exports the selected event through the save dialog and writer", async () => {
+    await seedSource("src-a", "me@gmail.com")
+    const eventId = await seedEvent({
+      sourceId: "src-a",
+      calendarId: "cal-a1",
+      summary: "Design review",
+      startAt: localSeconds(2026, 3, 2, 10),
+      endAt: localSeconds(2026, 3, 2, 11),
+    })
+    const save = vi.fn(async (suggested: string) => {
+      expect(suggested).toBe("Design review.ics")
+      return "/tmp/design.ics"
+    })
+    const writeFile = vi.fn(async (path: string, contents: string) => {
+      void path
+      void contents
+    })
+    render(
+      <CalendarView
+        initialFocusDate={FOCUS}
+        exportDeps={{
+          save,
+          writeFile,
+          now: new Date("2026-03-01T12:00:00Z"),
+        }}
+      />
+    )
+    await waitFor(() => expect(eventChip(eventId)).toBeDefined())
+    fireEvent.click(eventChip(eventId))
+    fireEvent.click(screen.getByTestId("calendar-event-export"))
+
+    await waitFor(() => {
+      expect(writeFile).toHaveBeenCalledWith(
+        "/tmp/design.ics",
+        expect.stringContaining("SUMMARY:Design review")
+      )
+    })
+    expect(save).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe("event details: .ics import", () => {
+  const IMPORTED_ICS = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Test//EN",
+    "BEGIN:VEVENT",
+    "UID:import-1@example.com",
+    "DTSTAMP:20260301T120000Z",
+    "DTSTART:20260305T100000Z",
+    "DTEND:20260305T110000Z",
+    "SUMMARY:Imported design review",
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n")
+
+  it("reads a picked .ics file and opens the preview dialog", async () => {
+    await seedSource("src-a", "me@gmail.com")
+    const open = vi.fn(async () => "/tmp/invite.ics")
+    const readTextFile = vi.fn(async (path: string) => {
+      expect(path).toBe("/tmp/invite.ics")
+      return IMPORTED_ICS
+    })
+    render(
+      <CalendarView
+        initialFocusDate={FOCUS}
+        importDeps={{ open, readTextFile }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("calendar-import-ics"))
+
+    const dialog = await screen.findByTestId("ics-preview-dialog")
+    expect(dialog.textContent).toContain("Imported design review")
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(readTextFile).toHaveBeenCalledWith("/tmp/invite.ics")
+  })
+
+  it("does nothing when the file picker is dismissed", async () => {
+    const readTextFile = vi.fn(async () => IMPORTED_ICS)
+    render(
+      <CalendarView
+        initialFocusDate={FOCUS}
+        importDeps={{ open: async () => null, readTextFile }}
+      />
+    )
+    fireEvent.click(screen.getByTestId("calendar-import-ics"))
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("calendar-import-ics") as HTMLButtonElement)
+          .disabled
+      ).toBe(false)
+    })
+    expect(readTextFile).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("ics-preview-dialog")).toBeNull()
+  })
+})
+
+describe("agenda view", () => {
+  it("lists upcoming events by day, navigates 30 days, and opens event details", async () => {
+    await seedMarch()
+    render(<CalendarView initialFocusDate={FOCUS} />)
+    await waitFor(() => expect(eventChip(designReviewId)).toBeDefined())
+
+    fireEvent.click(screen.getByTestId("calendar-unit-agenda"))
+    expect(
+      screen.getByTestId("calendar-period-label").textContent
+    ).toContain("Mar 15 – Apr 13, 2026")
+    expect(screen.queryByTestId("calendar-month")).toBeNull()
+    expect(screen.getByTestId("calendar-agenda")).toBeTruthy()
+
+    // Events outside [Mar 15, Apr 14) are omitted; all-day events sort
+    // first within their day.
+    const rows = screen.getAllByTestId("calendar-agenda-event")
+    const ids = rows.map((row) => row.dataset.eventId)
+    expect(ids).toEqual([overlapAId, overlapBId, offsiteId])
+    const days = screen.getAllByTestId("calendar-agenda-day")
+    expect(days.map((day) => day.dataset.date)).toEqual([
+      "2026-03-17",
+      "2026-03-19",
+    ])
+    expect(rows[2]!.textContent).toContain("All day")
+    expect(rows[2]!.textContent).toContain("Offsite")
+
+    fireEvent.click(
+      rows.find((row) => row.dataset.eventId === overlapBId)!
+    )
+    expect(screen.getByTestId("calendar-event-details").textContent).toContain(
+      "Overlap B"
+    )
+
+    fireEvent.click(screen.getByTestId("calendar-next"))
+    expect(
+      screen.getByTestId("calendar-period-label").textContent
+    ).toContain("Apr 14 – May 13, 2026")
+  })
+})
+
 describe("event details: join link + RSVP badge (parity-round-3 task 8.6)", () => {
   it("surfaces the join link (click-to-open) and the RSVP status badge, mirroring the mail-side card", async () => {
     await seedSource("src-a", "me@gmail.com")

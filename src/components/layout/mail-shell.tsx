@@ -18,8 +18,9 @@ import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
-  useSavedLayout,
 } from "@/components/ui/resizable"
+import { useSavedLayout } from "@/hooks/use-saved-layout"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { Separator } from "@/components/ui/separator"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { AccountSwitcher } from "@/components/layout/account-switcher"
@@ -38,6 +39,7 @@ import { UndoSendBanner } from "@/components/composer/undo-send-banner"
 import { ComposerTrayChip } from "@/components/composer/composer-tray-chip"
 import { ContactsBrowser } from "@/components/contacts/contacts-browser"
 import { AttachmentsBrowser } from "@/components/attachments/attachments-browser"
+import { applyAutoCopiesToComposer } from "@/services/composer/auto-copies"
 import { CalendarView } from "@/components/calendar/calendar-view"
 import { WelcomePanel } from "@/components/email/welcome-panel"
 import { accountHue } from "@/components/email/account-hue"
@@ -158,8 +160,8 @@ function MailboxPane({ onAddAccount }: { onAddAccount: () => void }) {
           toggle on one row, the search field on its own full-width row.
           The unified scope (9.2) retitles the pane and adds the compact
           per-account sync dots between title and toggle. */}
-      <div className="flex items-center justify-between gap-2 px-4 py-1.5">
-        <h1 className="truncate text-xl font-bold text-foreground">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-2">
+        <h1 className="truncate text-lg font-semibold text-foreground">
           {unified
             ? "Unified Inbox"
             : priority
@@ -191,7 +193,9 @@ function MailboxPane({ onAddAccount }: { onAddAccount: () => void }) {
         {accountsEmpty ? (
           <WelcomePanel onAddAccount={onAddAccount} />
         ) : readingViewOpen ? (
-          <ReadingPane onBack={() => setActiveThread(null)} />
+          <ErrorBoundary label="the reading pane" resetKey={activeThread}>
+            <ReadingPane onBack={() => setActiveThread(null)} />
+          </ErrorBoundary>
         ) : (
           <ThreadList />
         )}
@@ -263,6 +267,7 @@ export function MailShell({
   // the docked panel only while it is set.
   const assistantOpen = useUiStore((state) => state.assistantOpen)
   const activeView = useUiStore((state) => state.view)
+  const activeThread = useUiStore((state) => state.activeThread)
   const [addAccountOpen, setAddAccountOpen] = useState(false)
   const panelRef = usePanelRef()
 
@@ -383,12 +388,14 @@ export function MailShell({
       const draft = parseMailto(url)
       if (!draft) return
       const composer = useComposerStore.getState()
-      composer.openNew(useAccountStore.getState().activeAccountId)
+      const accountId = useAccountStore.getState().activeAccountId
+      composer.openNew(accountId)
       if (draft.to.length > 0) composer.setTo(draft.to)
       if (draft.cc.length > 0) composer.setCc(draft.cc)
       if (draft.bcc.length > 0) composer.setBcc(draft.bcc)
       if (draft.subject !== null) composer.setSubject(draft.subject)
       if (draft.body !== null) composer.setHtml(mailtoBodyToHtml(draft.body))
+      applyAutoCopiesToComposer(accountId)
       useUiStore.getState().setComposerOpen(true)
     }
     void onMailtoLink(openDraft).then((off) => {
@@ -430,9 +437,9 @@ export function MailShell({
   useEffect(() => {
     if (!composerOpen) return
     if (!useComposerStore.getState().open) {
-      useComposerStore
-        .getState()
-        .openNew(useAccountStore.getState().activeAccountId)
+      const activeAccountId = useAccountStore.getState().activeAccountId
+      useComposerStore.getState().openNew(activeAccountId)
+      applyAutoCopiesToComposer(activeAccountId)
     }
   }, [composerOpen])
 
@@ -568,7 +575,9 @@ export function MailShell({
           minSize="280px"
           maxSize="560px"
         >
-          <AssistantPanel />
+          <ErrorBoundary label="the assistant">
+            <AssistantPanel />
+          </ErrorBoundary>
         </ResizablePanel>
       </>
     ) : null
@@ -597,7 +606,7 @@ export function MailShell({
       <div className="flex h-full min-h-0 flex-col">
         <div
           className={cn(
-            "flex items-center justify-center px-2 py-1.5",
+            "flex h-12 shrink-0 items-center justify-center px-2",
             sidebarCollapsed && "px-0"
           )}
         >
@@ -641,9 +650,13 @@ export function MailShell({
               {sidebarPane}
               <ResizableHandle withHandle />
               <ResizablePanel defaultSize="80%" minSize="40%">
-                <Suspense fallback={null}>
-                  <SettingsPage />
-                </Suspense>
+                <main className="h-full min-h-0">
+                  <ErrorBoundary label="settings">
+                    <Suspense fallback={null}>
+                      <SettingsPage />
+                    </Suspense>
+                  </ErrorBoundary>
+                </main>
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -662,7 +675,11 @@ export function MailShell({
               {sidebarPane}
               <ResizableHandle withHandle />
               <ResizablePanel defaultSize="80%" minSize="40%">
-                <ContactsBrowser />
+                <main className="h-full min-h-0">
+                  <ErrorBoundary label="contacts">
+                    <ContactsBrowser />
+                  </ErrorBoundary>
+                </main>
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -682,7 +699,11 @@ export function MailShell({
               {sidebarPane}
               <ResizableHandle withHandle />
               <ResizablePanel defaultSize="80%" minSize="40%">
-                <AttachmentsBrowser />
+                <main className="h-full min-h-0">
+                  <ErrorBoundary label="attachments">
+                    <AttachmentsBrowser />
+                  </ErrorBoundary>
+                </main>
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -702,7 +723,11 @@ export function MailShell({
               {sidebarPane}
               <ResizableHandle withHandle />
               <ResizablePanel defaultSize="80%" minSize="40%">
-                <CalendarView />
+                <main className="h-full min-h-0">
+                  <ErrorBoundary label="the calendar">
+                    <CalendarView />
+                  </ErrorBoundary>
+                </main>
               </ResizablePanel>
             </ResizablePanelGroup>
           )}
@@ -732,7 +757,11 @@ export function MailShell({
                 defaultSize={`${defaultLayout[2]}%`}
                 minSize="30%"
               >
-                <ReadingPane />
+                <main className="h-full min-h-0">
+                  <ErrorBoundary label="the reading pane" resetKey={activeThread}>
+                    <ReadingPane />
+                  </ErrorBoundary>
+                </main>
               </ResizablePanel>
               {assistantTrail}
             </ResizablePanelGroup>
@@ -764,7 +793,11 @@ export function MailShell({
                   </ResizablePanel>
                   <ResizableHandle withHandle />
                   <ResizablePanel id="reading" minSize="25%">
-                    <ReadingPane />
+                    <main className="h-full min-h-0">
+                      <ErrorBoundary label="the reading pane" resetKey={activeThread}>
+                        <ReadingPane />
+                      </ErrorBoundary>
+                    </main>
                   </ResizablePanel>
                 </ResizablePanelGroup>
               </ResizablePanel>
@@ -785,7 +818,9 @@ export function MailShell({
               {sidebarPane}
               <ResizableHandle withHandle />
               <ResizablePanel id="list" defaultSize="80%" minSize="40%">
-                <MailboxPane onAddAccount={openAddAccount} />
+                <main className="h-full min-h-0">
+                  <MailboxPane onAddAccount={openAddAccount} />
+                </main>
               </ResizablePanel>
               {assistantTrail}
             </ResizablePanelGroup>
@@ -835,20 +870,26 @@ export function MailShell({
               // the card visibly stayed on screen next to the tray chip.
               composerMode === "centered" &&
                 !composerMinimized &&
-                "pointer-events-none flex items-center justify-center p-4"
+                (fullPageOpen
+                  ? "flex items-center justify-center bg-background/60 p-4 backdrop-blur-[1px]"
+                  : "pointer-events-none flex items-center justify-center p-4")
             )}
           >
             {composerMode === "centered" ? (
               <CenteredComposerCard>
-                <Suspense fallback={null}>
-                  <Composer />
-                </Suspense>
+                <ErrorBoundary label="the composer">
+                  <Suspense fallback={null}>
+                    <Composer />
+                  </Suspense>
+                </ErrorBoundary>
               </CenteredComposerCard>
             ) : (
               <div className="h-full w-full bg-background">
-                <Suspense fallback={null}>
-                  <Composer />
-                </Suspense>
+                <ErrorBoundary label="the composer">
+                  <Suspense fallback={null}>
+                    <Composer />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             )}
           </div>
@@ -1045,7 +1086,7 @@ function CenteredComposerCard({ children }: { children: ReactNode }) {
       className={
         size
           ? "pointer-events-auto relative flex flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
-          : "pointer-events-auto relative flex h-[85vh] max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
+          : "pointer-events-auto relative flex h-[85vh] max-h-[85vh] w-full max-w-[900px] flex-col overflow-hidden rounded-xl border bg-background shadow-2xl"
       }
       style={{
         ...(size ? { width: size.width, height: size.height } : {}),
@@ -1152,7 +1193,7 @@ function UnreadFilterToggle() {
         className={cn(
           "rounded-md px-2.5 py-1 font-medium transition-colors",
           !unreadOnly
-            ? "bg-background text-foreground shadow-sm"
+            ? "bg-background text-foreground shadow-sm dark:bg-secondary dark:text-foreground"
             : "text-muted-foreground hover:text-foreground"
         )}
         onClick={() => setUnreadOnly(false)}
@@ -1165,7 +1206,7 @@ function UnreadFilterToggle() {
         className={cn(
           "rounded-md px-2.5 py-1 font-medium transition-colors",
           unreadOnly
-            ? "bg-background text-foreground shadow-sm"
+            ? "bg-background text-foreground shadow-sm dark:bg-secondary dark:text-foreground"
             : "text-muted-foreground hover:text-foreground"
         )}
         onClick={() => setUnreadOnly(true)}

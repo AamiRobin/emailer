@@ -15,6 +15,7 @@ import {
   pushContactEdit,
 } from "@/services/contacts/carddav"
 import type { ThreadRow } from "@/services/db/threads"
+import { applyAutoCopiesToComposer } from "@/services/composer/auto-copies"
 import { useComposerStore } from "@/stores/composer-store"
 import { useUiStore } from "@/stores/ui-store"
 
@@ -230,6 +231,7 @@ export function composeToContact(contact: ContactRow): void {
       ? [{ name: contact.name, email: contact.email }]
       : [{ email: contact.email }]
   )
+  applyAutoCopiesToComposer(contact.account_id)
   useUiStore.getState().setComposerOpen(true)
 }
 

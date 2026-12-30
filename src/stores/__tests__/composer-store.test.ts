@@ -205,6 +205,30 @@ describe("composer store", () => {
     })
   })
 
+  it("importance selection flows into the payload and resets", () => {
+    useComposerStore.getState().openNew("acc-1")
+    useComposerStore.getState().setImportance("high")
+    expect(getComposerPayload().importance).toBe("high")
+    useComposerStore.getState().setImportance("low")
+    expect(getComposerPayload().importance).toBe("low")
+    useComposerStore.getState().setImportance("normal")
+    expect(getComposerPayload().importance).toBeUndefined()
+    useComposerStore.getState().setImportance("high")
+    useComposerStore.getState().openNew("acc-1")
+    expect(getComposerPayload().importance).toBeUndefined()
+  })
+
+  it("toggling Request read receipt flows into the payload and resets", () => {
+    useComposerStore.getState().openNew("acc-1")
+    useComposerStore.getState().toggleRequestReadReceipt()
+    expect(getComposerPayload().requestReadReceipt).toBe(true)
+    useComposerStore.getState().toggleRequestReadReceipt()
+    expect(getComposerPayload().requestReadReceipt).toBeUndefined()
+    useComposerStore.getState().toggleRequestReadReceipt()
+    useComposerStore.getState().openNew("acc-1")
+    expect(getComposerPayload().requestReadReceipt).toBeUndefined()
+  })
+
   // ---- Task 8.5: attachments ----
 
   it("starts with no attachments; openNew/openWith drop stale ones", () => {

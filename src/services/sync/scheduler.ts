@@ -3,6 +3,7 @@ import type { AccountRow } from "../db/accounts"
 import {
   getAccount,
   listActiveAccounts,
+  normalizeSyncIntervalMinutes,
   toEmailAccount,
   updateStatus,
 } from "../db/accounts"
@@ -29,6 +30,7 @@ import { getTotalUnreadCount } from "../db/accounts"
 import { notifyNewMail } from "../notifications/new-mail-notifier"
 import { checkMeetingReminders } from "../notifications/meeting-reminders"
 import { updateUnreadBadge } from "../notifications/unread-badge"
+import { idleWatcher } from "./idle-watcher"
 
 /**
  * Background sync scheduler (task 4.4): provider-agnostic orchestrator
@@ -510,6 +512,10 @@ export async function runDueJobsOnce(): Promise<void> {
 export async function triggerRefresh(
   accountId?: string
 ): Promise<SyncAllResult> {
+  // A manual/add-account/re-auth refresh is also the earliest reliable
+  // moment to align IDLE watchers with changes the scheduler has not
+  // ticked through yet (no-op while the watcher is stopped).
+  void idleWatcher.reconcile().catch(() => {})
   if (accountId !== undefined) {
     const row = await getAccount(getExecutor(), accountId)
     // Same skip rule as the pass itself: missing/deleted or paused as
@@ -524,17 +530,53 @@ export async function triggerRefresh(
 }
 
 let intervalHandle: ReturnType<typeof setInterval> | null = null
+let onlineHandler: (() => void) | null = null
+
+/**
+ * Whether a scheduled tick should sync this account: manual-only accounts
+ * (interval 0) never sync on the timer, and an account synced less than
+ * its configured interval ago waits. A never-synced account is due
+ * immediately. The clock is a parameter so the rule is directly testable.
+ */
+export function isAccountDueForScheduledPass(
+  row: {
+    sync_interval_minutes?: number | null
+    last_sync_at: number | null
+  },
+  now: number
+): boolean {
+  const interval = normalizeSyncIntervalMinutes(row.sync_interval_minutes)
+  if (interval <= 0) return false
+  if (row.last_sync_at === null) return true
+  return now - row.last_sync_at >= interval * 60
+}
 
 /**
  * One scheduled tick = one combined pass (design D2): due jobs drained
- * first, then the account sync, serialized through the single-flight
- * machinery so neither overlaps the other.
+ * first, then the account sync for accounts whose per-account interval
+ * has elapsed (manual-only accounts wait for the user), serialized
+ * through the single-flight machinery so neither overlaps the other.
+ * Reconciles the IMAP IDLE watcher alongside the pass so account/setting
+ * changes land without a restart.
  */
 async function runScheduledPass(): Promise<SyncAllResult> {
   const rows = await listActiveAccounts(getExecutor())
-  return runPass(
-    rows.map((row) => row.id),
-    true
+  const now = Math.floor(Date.now() / 1000)
+  const dueIds = rows
+    .filter((row) => isAccountDueForScheduledPass(row, now))
+    .map((row) => row.id)
+  void idleWatcher.reconcile().catch((error) => {
+    console.warn("[scheduler] IDLE watcher reconcile failed", error)
+  })
+  return runPass(dueIds, true)
+}
+
+/** Inside the Tauri runtime (vitest/jsdom is not). */
+function isTauriRuntime(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ !==
+      undefined
   )
 }
 
@@ -551,6 +593,28 @@ export function startScheduler(options: SchedulerOptions = {}): void {
       console.warn("[scheduler] scheduled pass failed to start", error)
     })
   }, intervalMs)
+  // Instant updates (IMAP IDLE) are Tauri-only: the commands need the
+  // native runtime. Starting the watcher after the interval keeps the
+  // existing "start does not sync immediately" contract; the first server
+  // announcement triggers a refresh through the same single-flight chain.
+  if (isTauriRuntime()) {
+    idleWatcher.start((accountId) => {
+      void triggerRefresh(accountId).catch((error) => {
+        console.warn("[scheduler] IDLE-triggered refresh failed", error)
+      })
+    })
+  }
+  if (typeof window !== "undefined") {
+    onlineHandler = () => {
+      // Connectivity returned: reconcile watchers and catch up mail right
+      // away instead of waiting for the next interval tick.
+      void idleWatcher.reconcile().catch(() => {})
+      void triggerRefresh().catch((error) => {
+        console.warn("[scheduler] reconnect refresh failed", error)
+      })
+    }
+    window.addEventListener("online", onlineHandler)
+  }
 }
 
 /** Stop the periodic pass; an in-flight pass runs to completion. */
@@ -559,4 +623,9 @@ export function stopScheduler(): void {
     clearInterval(intervalHandle)
     intervalHandle = null
   }
+  if (onlineHandler !== null && typeof window !== "undefined") {
+    window.removeEventListener("online", onlineHandler)
+    onlineHandler = null
+  }
+  idleWatcher.stop()
 }

@@ -509,7 +509,11 @@ async function storeFolderMessages(
     if (created) {
       // The folder label's row name IS the folder path
       // (ensureFolderLabels), so it doubles as the label name here.
-      const event = ingestionEventFromInput(input, [folderPath])
+      const event = ingestionEventFromInput(
+        input,
+        [folderPath],
+        folder.specialUse ? [folder.specialUse] : []
+      )
       // List signal (D7): Graph surfaces List-Unsubscribe headers, a
       // stronger signal than the subject heuristic the imap engine uses.
       event.isMailingList = Boolean(
@@ -701,6 +705,7 @@ function toMessageInput(
     bodyText: message.textBody,
     sizeEstimate: message.size,
     authResults: message.authResults,
+    importance: message.importance,
     // flagsForGraphMessage: read is the \Seen flag, starred \Flagged.
     isRead: message.flags.includes("\\Seen"),
     isFlagged: message.flags.includes("\\Flagged"),
@@ -722,6 +727,9 @@ function buildStoredHeaders(message: NormalizedMessage): string | undefined {
   }
   if (message.listUnsubscribePost !== undefined) {
     headers["list-unsubscribe-post"] = message.listUnsubscribePost
+  }
+  if (message.readReceiptTo !== undefined) {
+    headers["disposition-notification-to"] = message.readReceiptTo
   }
   return Object.keys(headers).length > 0 ? JSON.stringify(headers) : undefined
 }

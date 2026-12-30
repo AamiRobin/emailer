@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
   CalendarX2,
   CircleCheck,
@@ -85,15 +85,22 @@ export function MeetingInviteCard({
    * carries a RECURRENCE-ID); the series is the default. */
   const [scope, setScope] = useState<RsvpScope>("series")
 
+  const depsRef = useRef(deps)
+  const attachmentDepsRef = useRef(attachmentDeps)
+  useEffect(() => {
+    depsRef.current = deps
+    attachmentDepsRef.current = attachmentDeps
+  })
+
   useEffect(() => {
     if (!account) return
     let cancelled = false
-    const detect = deps.detect ?? detectInvite
+    const detect = depsRef.current.detect ?? detectInvite
     void (async () => {
       try {
-        const executor = deps.executor ?? (await getExecutor())
+        const executor = depsRef.current.executor ?? (await getExecutor())
         const detected = await detect(executor, account, message, {
-          attachmentDeps,
+          attachmentDeps: attachmentDepsRef.current,
         })
         if (!cancelled) setInvite(detected)
       } catch (error) {
@@ -105,8 +112,7 @@ export function MeetingInviteCard({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [account?.id, message.id])
+  }, [account, message])
 
   // Narrowed locals: the async respond closure and the JSX below cannot
   // see through the guard's narrowing of the prop/state unions.
@@ -319,7 +325,7 @@ export function MeetingInviteCard({
             disabled={busy}
             onClick={() => void handleRespond("yes")}
           >
-            <CircleCheck className="size-3.5 text-emerald-600" />
+            <CircleCheck className="size-3.5 text-success" />
             Accept
           </Button>
           <Button
@@ -330,7 +336,7 @@ export function MeetingInviteCard({
             disabled={busy}
             onClick={() => void handleRespond("maybe")}
           >
-            <CircleDashed className="size-3.5 text-amber-600" />
+            <CircleDashed className="size-3.5 text-warning" />
             Tentative
           </Button>
           <Button

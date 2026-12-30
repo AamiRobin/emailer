@@ -126,7 +126,7 @@ the amber pill in some shots marks demo data.
   attachment's first open (only the SHA-256 hash leaves the machine)
 - **Keyboard-first** — command palette, full shortcut coverage and
   customizable bindings
-- **Yours to theme** — light/dark, seven accent colors, density presets,
+- **Yours to theme** — light/dark, eight accent colors, density presets,
   reading-pane options
 
 ## Downloads & releases
@@ -224,12 +224,11 @@ task breakdowns live in `openspec/` (local only, not committed).
 
 ## Security notes
 
-The CSP keeps `script-src 'unsafe-inline'` deliberately: besides the resize
-reporter inside the sandboxed email frame, `next-themes` (the theme provider)
-injects a runtime inline script whose bytes come from minified library
-internals — they cannot be pinned by a stable sha256 hash, and CSP3 ignores
-`'unsafe-inline'` wherever a hash is present. Revisit if the theme provider is
-ever replaced. See [SECURITY.md](SECURITY.md) for reporting vulnerabilities.
+The CSP pins exact SHA-256 hashes in `script-src` (no `'unsafe-inline'`) for
+the `next-themes` initialization script and the three sandboxed email-frame
+scripts (`resize.js`, `find.js`, `link.js`); `frame-scripts.test.ts` guards
+the three frame-script hashes against drift. See [SECURITY.md](SECURITY.md)
+for reporting vulnerabilities.
 
 ## License
 

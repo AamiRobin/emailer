@@ -7,6 +7,7 @@ import {
   restoreDraftAttachmentBytes,
   type RestoredDraftAttachment,
 } from "@/services/composer/draft-attachments"
+import { applyAutoCopiesToComposer } from "@/services/composer/auto-copies"
 import { buildReply } from "@/services/composer/reply"
 import {
   appendSignature,
@@ -177,12 +178,17 @@ async function openReplyPrefill(
       bodyHtmlOverride !== undefined
         ? appendSignature(bodyHtmlOverride, signatureHtml)
         : prefill.html
-    applyComposerPrefill(prefill.mode, accountId, {
-      to: prefill.to,
-      cc: prefill.cc,
-      subject: prefill.subject,
-      html,
-    })
+    applyComposerPrefill(
+      prefill.mode,
+      accountId,
+      {
+        to: prefill.to,
+        cc: prefill.cc,
+        subject: prefill.subject,
+        html,
+      },
+      true
+    )
     // Signature selector default (fix 3): the prefill embedded the
     // account's signature via buildReply/appendSignature — the control
     // reflects it, so a later selection swap replaces that block.
@@ -238,6 +244,7 @@ export function openDraftForResume(
     // — override the fresh key openWith just generated.
     draftKey: draft.draftKey ?? undefined,
   })
+  useComposerStore.getState().setImportance(draft.importance ?? "normal")
   if (restoredAttachments && restoredAttachments.length > 0) {
     for (const attachment of restoredAttachments) {
       setAttachmentBytes(attachment.id, attachment.bytes)
@@ -325,7 +332,10 @@ function applyComposerPrefill(
     subject: string
     html: string
     draftKey?: string
-  }
+  },
+  /* Fresh replies/forwards get the account's automatic Cc/Bcc; resumed
+   * drafts keep the copies they saved (Flectar semantics). */
+  includeAutoCopies = false
 ): void {
   const composer = useComposerStore.getState()
   composer.openWith(mode, accountId)
@@ -337,4 +347,5 @@ function applyComposerPrefill(
   if (fields.draftKey !== undefined) {
     useComposerStore.setState({ draftKey: fields.draftKey })
   }
+  if (includeAutoCopies) applyAutoCopiesToComposer(accountId)
 }

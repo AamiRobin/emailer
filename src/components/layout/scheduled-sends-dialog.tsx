@@ -2,7 +2,8 @@ import { useEffect, useState } from "react"
 import { Clock, Pencil, X } from "lucide-react"
 import { toast } from "sonner"
 
-import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Dialog,
   DialogContent,
@@ -161,7 +162,7 @@ function HistoryRow({ row }: { row: ScheduledSendRow }) {
   return (
     <div
       data-testid="scheduled-send-history-row"
-      className="flex w-full items-center gap-2 rounded-md px-2 py-1 opacity-70"
+      className="flex w-full items-center gap-2 rounded-md px-2 py-1"
     >
       <div className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-sm">{title}</span>
@@ -309,11 +310,14 @@ export function ScheduledSendsSection() {
       <nav
         aria-label="Scheduled"
         data-testid="scheduled-section"
-        className="grid items-start gap-0.5 p-2"
+        className="grid items-start gap-0 px-2 py-1"
       >
         <button
           type="button"
-          className="flex w-full items-center justify-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50"
+          className={cn(
+            buttonVariants({ variant: "ghost", size: "sm" }),
+            "w-full justify-start"
+          )}
           onClick={() => setOpen(true)}
         >
           <Clock aria-hidden />

@@ -260,7 +260,7 @@ export function DictationButton({ editor }: { editor: Editor | null }) {
                     <span
                       data-testid="dictation-recording-dot"
                       aria-hidden
-                      className="size-2 animate-pulse rounded-full bg-red-500"
+                      className="size-2 animate-pulse rounded-full bg-destructive"
                     />
                     <Square aria-hidden className="size-3.5" />
                   </span>
@@ -300,7 +300,14 @@ export function DictationButton({ editor }: { editor: Editor | null }) {
                   {downloadPercent !== null ? ` (${downloadPercent}%)` : ""}
                 </p>
                 {downloadPercent !== null && (
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    role="progressbar"
+                    aria-label="Dictation model download progress"
+                    aria-valuenow={downloadPercent}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                  >
                     <div
                       className="h-full bg-primary transition-all"
                       style={{ width: `${downloadPercent}%` }}

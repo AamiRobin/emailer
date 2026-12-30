@@ -11,6 +11,7 @@ import {
   Check,
   ChevronDownIcon,
   ChevronRightIcon,
+  CircleAlert,
   Clock,
   Columns2Icon,
   FileText,
@@ -56,6 +57,7 @@ import {
   isSurfaceEnabled,
 } from "@/services/ai/settings"
 import {
+  formatRowTimestamp,
   getThreadListExecutor,
   refreshThreadList,
   scopeSpansAccounts,
@@ -1264,14 +1266,30 @@ export function ThreadList({ onStarToggle, onReply }: ThreadListProps) {
 
   if (!activeAccountId) {
     return (
-      <p className="p-8 text-center text-sm text-muted-foreground">
-        No account connected
-      </p>
+      <div
+        id="mailbox-thread-list"
+        role="tabpanel"
+        aria-label="Threads"
+        className="flex h-full min-h-0 flex-col"
+      >
+        <p className="p-8 text-center text-sm text-muted-foreground">
+          No account connected
+        </p>
+      </div>
     )
   }
   if (loading && !loaded) {
     return (
-      <p className="p-8 text-center text-sm text-muted-foreground">Loading…</p>
+      <div
+        id="mailbox-thread-list"
+        role="tabpanel"
+        aria-label="Threads"
+        className="flex h-full min-h-0 flex-col"
+      >
+        <p className="p-8 text-center text-sm text-muted-foreground">
+          Loading…
+        </p>
+      </div>
     )
   }
   // An empty Drafts folder may still hold local drafts — only a view with
@@ -1289,7 +1307,14 @@ export function ThreadList({ onStarToggle, onReply }: ThreadListProps) {
               ? categoryEmptyState(CATEGORY_LABELS[categoryScope.category])
               : emptyStateForView(view)
     return (
-      <EmptyState icon={empty.icon} title={empty.title} hint={empty.hint} />
+      <div
+        id="mailbox-thread-list"
+        role="tabpanel"
+        aria-label="Threads"
+        className="flex h-full min-h-0 flex-col"
+      >
+        <EmptyState icon={empty.icon} title={empty.title} hint={empty.hint} />
+      </div>
     )
   }
 
@@ -1299,7 +1324,12 @@ export function ThreadList({ onStarToggle, onReply }: ThreadListProps) {
   const allSelected = selectedIds.size === visibleThreads.length
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      id="mailbox-thread-list"
+      role="tabpanel"
+      aria-label="Threads"
+      className="flex h-full min-h-0 flex-col"
+    >
       {/* List header (task 4.1): the "showing broader results" notice
           leads when the rows came from the relaxed any-term retry (task
           2.3, design D8), then the group-by-sender toggle + the sort
@@ -1616,8 +1646,13 @@ function ThreadRow({
   const done = thread.done_at != null
   // Local-only note (task 15.1) — same subtle indicator treatment.
   const hasNote = thread.note != null
+  const activeAccountEmail = useAccountStore(
+    (state) =>
+      state.accounts.find((a) => a.id === thread.account_id)?.email ?? null
+  )
   const participants = formatThreadParticipants(
-    parseThreadParticipants(thread.participants)
+    parseThreadParticipants(thread.participants),
+    account?.email ?? activeAccountEmail
   )
   const visibleChips = labels.slice(0, MAX_CHIPS)
   const overflow = labels.length - visibleChips.length
@@ -1673,7 +1708,7 @@ function ThreadRow({
             data-dragging={isDragging ? "true" : "false"}
             data-bundle-member={bundleMember ? "true" : undefined}
             aria-current={selected ? "true" : undefined}
-            className="group/row absolute inset-x-0 top-0 px-2 pb-(--density-row) outline-hidden"
+            className="group/row absolute inset-x-0 top-0 px-2 pb-(--density-row) outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             style={{ transform: `translateY(${translateY}px)` }}
             onClick={(event) => onRowClick(thread.id, event.shiftKey)}
             {...attributes}
@@ -1688,7 +1723,7 @@ function ThreadRow({
             <div
               className={cn(
                 "relative flex cursor-default flex-col gap-1 rounded-lg border p-3 text-left text-sm transition-all hover:bg-accent/50 focus-visible:bg-accent/50",
-                selected && "bg-muted hover:bg-muted",
+                selected && "border-primary/40 bg-muted hover:bg-muted",
                 checked && !selected && "bg-accent/40 hover:bg-accent/40",
                 isDragging && "opacity-50",
                 // Bundle members (task 9.4) indent under their bundle row
@@ -1705,10 +1740,10 @@ function ThreadRow({
                 <span
                   data-thread-checkbox={thread.id}
                   className={cn(
-                    "flex shrink-0 items-center transition-opacity",
+                    "flex shrink-0 items-center overflow-hidden transition-all duration-150",
                     checked || selectionActive
-                      ? "opacity-100"
-                      : "opacity-0 group-hover/row:opacity-100 focus-within:opacity-100"
+                      ? "w-4 opacity-100"
+                      : "w-0 -mr-2 opacity-0 group-hover/row:mr-0 group-hover/row:w-4 group-hover/row:opacity-100 focus-within:mr-0 focus-within:w-4 focus-within:opacity-100"
                   )}
                   onClick={(event) => {
                     // A checkbox click never opens the thread; shift extends
@@ -1719,7 +1754,6 @@ function ThreadRow({
                 >
                   <Checkbox
                     checked={checked}
-                    tabIndex={-1}
                     aria-label={`Select ${thread.subject || "(no subject)"}`}
                   />
                 </span>
@@ -1733,6 +1767,7 @@ function ThreadRow({
                 </span>
                 {unread && (
                   <span
+                    role="img"
                     aria-label="Unread"
                     className="size-2 shrink-0 rounded-full bg-primary"
                   />
@@ -1770,6 +1805,13 @@ function ThreadRow({
                       className="size-3.5 text-muted-foreground"
                     />
                   )}
+                  {thread.has_high_importance === 1 && (
+                    <CircleAlert
+                      aria-label="High importance"
+                      data-testid="thread-high-importance"
+                      className="size-3.5 text-destructive"
+                    />
+                  )}
                   {thread.has_attachments === 1 && (
                     <Paperclip
                       aria-label="Has attachments"
@@ -1795,7 +1837,7 @@ function ThreadRow({
                       <button
                         type="button"
                         aria-label="Snooze"
-                        className="rounded-sm p-0.5 hover:bg-accent"
+                        className="rounded-sm p-1 hover:bg-accent"
                       >
                         <Clock className="size-3.5 text-muted-foreground" />
                       </button>
@@ -1805,7 +1847,7 @@ function ThreadRow({
                     type="button"
                     aria-label={starred ? "Starred" : "Not starred"}
                     aria-pressed={starred}
-                    className="rounded-sm p-0.5 hover:bg-accent"
+                    className="rounded-sm p-1 hover:bg-accent"
                     onClick={(event) => {
                       // Toggle the thread's star (list default or override);
                       // never select the thread from a star click.
@@ -1818,22 +1860,12 @@ function ThreadRow({
                         "size-3.5",
                         starred
                           ? "fill-current text-foreground"
-                          : "text-muted-foreground/40"
+                          : "text-muted-foreground"
                       )}
                     />
                   </button>
-                  <span
-                    className={cn(
-                      "shrink-0 text-xs whitespace-nowrap tabular-nums",
-                      selected ? "text-foreground" : "text-muted-foreground"
-                    )}
-                  >
-                    {thread.last_message_at === null
-                      ? ""
-                      : formatDistanceToNow(
-                          new Date(thread.last_message_at * 1000),
-                          { addSuffix: true }
-                        )}
+                  <span className="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums">
+                    {formatRowTimestamp(thread.last_message_at)}
                   </span>
                 </span>
               </div>
@@ -1943,7 +1975,7 @@ function BundleRow({
       tabIndex={0}
       aria-expanded={expanded}
       aria-label={`Bundle of ${count} threads from ${bundle.sender.name}`}
-      className="absolute inset-x-0 top-0 px-2 pb-(--density-row) outline-hidden"
+      className="absolute inset-x-0 top-0 px-2 pb-(--density-row) outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       style={{ transform: `translateY(${translateY}px)` }}
       onClick={() => onToggle(bundle)}
       onKeyDown={(event) => {
@@ -2012,7 +2044,7 @@ function BundleRow({
             <button
               type="button"
               aria-label="Snooze bundle"
-              className="rounded-sm p-0.5 hover:bg-accent"
+              className="rounded-sm p-1 hover:bg-accent"
             >
               <Clock className="size-3.5 text-muted-foreground" />
             </button>
@@ -2071,11 +2103,14 @@ function DraftRow({
       role="button"
       tabIndex={0}
       aria-label={`Resume draft ${draft.subject || "(no subject)"}`}
-      className="absolute inset-x-0 top-0 px-2 pb-2 outline-hidden"
+      className="absolute inset-x-0 top-0 px-2 pb-2 outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
       style={{ transform: `translateY(${translateY}px)` }}
       onClick={() => onResume(draft.id)}
       onKeyDown={(event) => {
-        if (event.key === "Enter") onResume(draft.id)
+        if (event.key !== "Enter" && event.key !== " ") return
+        event.preventDefault()
+        event.stopPropagation()
+        onResume(draft.id)
       }}
     >
       <div className="flex cursor-default items-center gap-2 rounded-lg border p-3 text-sm transition-all hover:bg-accent/50 focus-visible:bg-accent/50">

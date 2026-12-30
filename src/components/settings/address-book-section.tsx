@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { Loader2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -56,6 +56,7 @@ export function AddressBookSection() {
   // open — the contact-delete-dialog pattern).
   const [pendingDisconnect, setPendingDisconnect] =
     useState<CarddavBook | null>(null)
+  const [disconnectError, setDisconnectError] = useState<string | null>(null)
 
   // Connect form state.
   const [serverUrl, setServerUrl] = useState("")
@@ -70,9 +71,6 @@ export function AddressBookSection() {
   const [selectedBookHref, setSelectedBookHref] = useState<string | null>(null)
   const [connectError, setConnectError] = useState<string | null>(null)
   const [connecting, setConnecting] = useState(false)
-  // Set once the user edits anything: the async initial load must never
-  // clobber in-progress form state (reading-section pattern).
-  const touchedRef = useRef(false)
 
   const accounts = useAccountStore((state) => state.accounts)
   const [accountId, setAccountId] = useState<string | null>(null)
@@ -166,7 +164,6 @@ export function AddressBookSection() {
       }))
       notifyContactsChanged()
       // Connected: reset the form and show the new book.
-      touchedRef.current = false
       setServerUrl("")
       setUsername("")
       setAppPassword("")
@@ -220,13 +217,14 @@ export function AddressBookSection() {
   async function handleConfirmDisconnect() {
     if (!pendingDisconnect) return
     setBusyBookId(pendingDisconnect.id)
+    setDisconnectError(null)
     try {
       await disconnectCarddavBook(getExecutor(), pendingDisconnect.id)
       notifyContactsChanged()
       setPendingDisconnect(null)
       await refreshBooks()
     } catch {
-      setListError(
+      setDisconnectError(
         `The book "${pendingDisconnect.name}" could not be disconnected.`
       )
     } finally {
@@ -298,7 +296,7 @@ export function AddressBookSection() {
                 {statusLine(book)}
               </p>
               {(book.lastSkipped ?? 0) > 0 && (
-                <p role="status" className="text-xs text-amber-600">
+                <p role="status" className="text-xs text-warning">
                   {book.lastSkipped} card{book.lastSkipped === 1 ? "" : "s"}{" "}
                   could not be read and were skipped.
                 </p>
@@ -314,7 +312,7 @@ export function AddressBookSection() {
                 variant="ghost"
                 size="sm"
                 disabled={busyBookId === book.id}
-                aria-label={`Sync ${book.name}`}
+                aria-label={`Sync now: ${book.name}`}
                 onClick={() => {
                   void handleSyncNow(book)
                 }}
@@ -328,7 +326,10 @@ export function AddressBookSection() {
                 variant="ghost"
                 size="sm"
                 aria-label={`Disconnect ${book.name}`}
-                onClick={() => setPendingDisconnect(book)}
+                onClick={() => {
+                  setDisconnectError(null)
+                  setPendingDisconnect(book)
+                }}
               >
                 Disconnect
               </Button>
@@ -381,7 +382,6 @@ export function AddressBookSection() {
                 placeholder="https://dav.example.com/"
                 value={serverUrl}
                 onChange={(event) => {
-                  touchedRef.current = true
                   setServerUrl(event.target.value)
                 }}
               />
@@ -393,7 +393,6 @@ export function AddressBookSection() {
                 autoComplete="off"
                 value={username}
                 onChange={(event) => {
-                  touchedRef.current = true
                   setUsername(event.target.value)
                 }}
               />
@@ -406,7 +405,6 @@ export function AddressBookSection() {
                 autoComplete="new-password"
                 value={appPassword}
                 onChange={(event) => {
-                  touchedRef.current = true
                   setAppPassword(event.target.value)
                 }}
               />
@@ -489,7 +487,10 @@ export function AddressBookSection() {
         <Dialog
           open
           onOpenChange={(open) => {
-            if (!open) setPendingDisconnect(null)
+            if (!open) {
+              setDisconnectError(null)
+              setPendingDisconnect(null)
+            }
           }}
         >
           <DialogContent>
@@ -502,17 +503,25 @@ export function AddressBookSection() {
                 contacts on the CardDAV server are not affected.
               </DialogDescription>
             </DialogHeader>
+            {disconnectError && (
+              <p role="alert" className="text-xs text-destructive">
+                {disconnectError}
+              </p>
+            )}
             <DialogFooter>
               <Button
                 variant="outline"
-                onClick={() => setPendingDisconnect(null)}
+                onClick={() => {
+                  setDisconnectError(null)
+                  setPendingDisconnect(null)
+                }}
                 disabled={busyBookId === pendingDisconnect.id}
               >
                 Cancel
               </Button>
               <Button
                 variant="destructive"
-                aria-label={`Confirm disconnecting ${pendingDisconnect.name}`}
+                aria-label={`Confirm disconnect ${pendingDisconnect.name}`}
                 onClick={() => {
                   void handleConfirmDisconnect()
                 }}

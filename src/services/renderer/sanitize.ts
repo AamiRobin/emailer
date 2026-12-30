@@ -229,13 +229,37 @@ export function sanitizeEmailHtml(
       // plugin) with no opener access granted to the target.
       node.setAttribute("target", "_blank")
       node.setAttribute("rel", "noopener noreferrer")
-    } else if (node.nodeName === "IMG" && blockRemoteImages) {
-      const src = (node.getAttribute("src") ?? "").trim()
-      // Only http/https counts as remote (D7). data: URIs and cid:
-      // references pass through untouched.
-      if (/^https?:/i.test(src)) {
-        node.setAttribute("data-original-src", src)
+    } else if (node.nodeName === "IMG") {
+      const rawSrc = node.getAttribute("src") ?? ""
+      // Normalize away ASCII controls/whitespace before checking schemes so
+      // obfuscated forms like `ht\ttps://` or `da\tta:image/svg+xml` cannot
+      // slip past regex checks while browsers strip them during URL parsing.
+      const normalized = rawSrc
+        .split("")
+        .filter((ch) => ch.charCodeAt(0) > 0x20)
+        .join("")
+      // Block non-raster data: image URIs (e.g. data:image/svg+xml) even
+      // when remote images are allowed.
+      if (
+        /^data:/i.test(normalized) &&
+        !/^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)(?:;base64)?,/i.test(
+          normalized
+        )
+      ) {
+        node.removeAttribute("src")
+        node.removeAttribute("width")
+        node.removeAttribute("height")
+        return
+      }
+      // Block http(s) and protocol-relative remote images when blocked.
+      if (blockRemoteImages && /^(?:https?:|[\\/]{2})/i.test(normalized)) {
+        const preserved = rawSrc.replace(/[\t\n\r]+/g, "").trim()
+        node.setAttribute("data-original-src", preserved)
         node.setAttribute("src", BLOCKED_IMAGE_PLACEHOLDER)
+        // Strip intrinsic sizing so CSS `max-width: 100%; height: auto`
+        // cannot inflate the 1x1 placeholder into a giant blank square.
+        node.removeAttribute("width")
+        node.removeAttribute("height")
       }
     }
   })

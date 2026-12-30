@@ -5,6 +5,7 @@ import type {
   AccountStatus,
   AccountType,
   EmailAccount,
+  EmailAddress,
   SecurityKind,
 } from "../email/types"
 
@@ -47,6 +48,13 @@ export interface AccountRow {
    * default — no meeting reminders until the user opts in per account).
    */
   reminder_lead_minutes: number | null
+  /** Background sync cadence in minutes (migration v22): 0 = manual only. */
+  sync_interval_minutes: number
+  /** IMAP IDLE watcher opt-in (migration v22; default 1). */
+  instant_updates: number
+  /** Automatic Cc/Bcc recipient JSON (migration v24); null = none. */
+  auto_cc_json: string | null
+  auto_bcc_json: string | null
   status: AccountStatus
   last_sync_at: number | null
   last_full_sync_at: number | null
@@ -60,6 +68,23 @@ export function accountHistoryWindow(
   row: Pick<AccountRow, "history_window">
 ): HistoryWindowSetting {
   return parseHistoryWindow(row.history_window)
+}
+
+/** Default scheduled sync interval (minutes) — the historical 60s cadence. */
+export const DEFAULT_SYNC_INTERVAL_MINUTES = 1
+
+/** The cadence options offered in Settings → Accounts. */
+export const SYNC_INTERVAL_OPTIONS = [1, 5, 15, 30, 60] as const
+
+/** Clamp/normalize a stored interval: 0 = manual only; 1..60 otherwise.
+ * Corrupt/absent values fall back to the historical 1-minute cadence. */
+export function normalizeSyncIntervalMinutes(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return DEFAULT_SYNC_INTERVAL_MINUTES
+  }
+  const rounded = Math.floor(value)
+  if (rounded <= 0) return 0
+  return Math.min(60, Math.max(1, rounded))
 }
 
 export async function listAccounts(
@@ -184,8 +209,37 @@ export async function updateSyncState(
   )
 }
 
+/** Parse a stored auto Cc/Bcc JSON array; garbage degrades to empty. */
+export function parseAccountAddressList(json: string | null): EmailAddress[] {
+  if (!json) return []
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(parsed)) return []
+  const result: EmailAddress[] = []
+  for (const entry of parsed) {
+    if (!entry || typeof entry !== "object") continue
+    const candidate = entry as { name?: unknown; email?: unknown }
+    if (typeof candidate.email !== "string") continue
+    const email = candidate.email.trim()
+    if (!email) continue
+    result.push({
+      ...(typeof candidate.name === "string" && candidate.name.trim()
+        ? { name: candidate.name.trim() }
+        : {}),
+      email,
+    })
+  }
+  return result
+}
+
 /** Row → the provider-facing DTO consumed by the factory (getProvider). */
 export function toEmailAccount(row: AccountRow): EmailAccount {
+  const autoCc = parseAccountAddressList(row.auto_cc_json ?? null)
+  const autoBcc = parseAccountAddressList(row.auto_bcc_json ?? null)
   return {
     id: row.id,
     type: row.type,
@@ -203,6 +257,12 @@ export function toEmailAccount(row: AccountRow): EmailAccount {
     gmailHistoryId: row.gmail_history_id ?? undefined,
     labelsSyncedAt: row.labels_synced_at ?? undefined,
     status: row.status,
+    syncIntervalMinutes: normalizeSyncIntervalMinutes(
+      row.sync_interval_minutes
+    ),
+    instantUpdates: row.instant_updates !== 0,
+    ...(autoCc.length > 0 ? { autoCc } : {}),
+    ...(autoBcc.length > 0 ? { autoBcc } : {}),
     lastSyncAt: row.last_sync_at ?? undefined,
     lastFullSyncAt: row.last_full_sync_at ?? undefined,
     isActive: row.is_active === 1,
@@ -345,6 +405,59 @@ export async function updateHistoryWindow(
   await executor.execute(
     "UPDATE accounts SET history_window = $1 WHERE id = $2",
     [window, accountId]
+  )
+}
+
+/** Persist an account's scheduled sync cadence (0 = manual only). */
+export async function setAccountSyncIntervalMinutes(
+  executor: SqlExecutor,
+  accountId: string,
+  minutes: number
+): Promise<void> {
+  await executor.execute(
+    "UPDATE accounts SET sync_interval_minutes = $1 WHERE id = $2",
+    [normalizeSyncIntervalMinutes(minutes), accountId]
+  )
+}
+
+/** Persist the IMAP IDLE watcher opt-in for an account. */
+export async function setAccountInstantUpdates(
+  executor: SqlExecutor,
+  accountId: string,
+  enabled: boolean
+): Promise<void> {
+  await executor.execute(
+    "UPDATE accounts SET instant_updates = $1 WHERE id = $2",
+    [enabled ? 1 : 0, accountId]
+  )
+}
+
+/** Persist the account's automatic Cc/Bcc defaults (empty = cleared). */
+export async function setAccountAutoCopies(
+  executor: SqlExecutor,
+  accountId: string,
+  input: { cc: EmailAddress[]; bcc: EmailAddress[] }
+): Promise<void> {
+  const clean = (addresses: EmailAddress[]): EmailAddress[] =>
+    addresses.flatMap((address) => {
+      const email = address.email?.trim() ?? ""
+      if (!email) return []
+      return [
+        {
+          ...(address.name?.trim() ? { name: address.name.trim() } : {}),
+          email,
+        },
+      ]
+    })
+  const cc = clean(input.cc)
+  const bcc = clean(input.bcc)
+  await executor.execute(
+    "UPDATE accounts SET auto_cc_json = $1, auto_bcc_json = $2 WHERE id = $3",
+    [
+      cc.length > 0 ? JSON.stringify(cc) : null,
+      bcc.length > 0 ? JSON.stringify(bcc) : null,
+      accountId,
+    ]
   )
 }
 

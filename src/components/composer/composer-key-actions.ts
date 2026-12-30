@@ -37,7 +37,7 @@ export interface ComposerKeyActions {
   restore: () => void
   /** saveNow + close, identical to the close (X) button — the tray
    * chip's × uses it while the overlay itself is hidden. */
-  keepDraftAndClose: () => void
+  keepDraftAndClose: () => Promise<void> | void
 }
 
 let actions: ComposerKeyActions | null = null

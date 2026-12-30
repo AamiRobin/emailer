@@ -70,6 +70,8 @@ interface FakeStoredMessage {
   /** List-unsubscribe capture (task 18.3, D13). */
   listUnsubscribe?: string
   listUnsubscribePost?: string
+  /** Disposition-Notification-To capture (RFC 8098). */
+  readReceiptTo?: string
   date: number
   textBody?: string
   size: number
@@ -290,6 +292,7 @@ function toNormalizedMessage(
     subject: message.subject,
     listUnsubscribe: message.listUnsubscribe,
     listUnsubscribePost: message.listUnsubscribePost,
+    readReceiptTo: message.readReceiptTo,
     from: [{ name: message.fromName, email: message.fromEmail }],
     to: (message.toEmails ?? []).map((email) => ({ email })),
     cc: [],
@@ -604,6 +607,30 @@ describe("imap sync engine", () => {
     })
     // A message without the headers keeps the column NULL.
     expect(plainRow?.headers).toBeNull()
+  })
+
+  it("captures Disposition-Notification-To into the stored headers JSON", async () => {
+    const inbox = harness.addFolder("INBOX", 100, "inbox")
+    inbox.insert({
+      flags: [],
+      messageId: "<receipt-1@x>",
+      subject: "Receipt please",
+      fromEmail: "alice@example.net",
+      readReceiptTo: "Alice <alice@example.net>",
+      date: 1000,
+      textBody: "please confirm",
+    })
+
+    await harness.sync()
+
+    const rows = await harness.executor.select<{ headers: string | null }>(
+      `SELECT headers FROM messages
+       WHERE account_id = $1 AND imap_folder = 'INBOX'`,
+      [harness.accountId]
+    )
+    expect(JSON.parse(rows[0]?.headers ?? "null")).toEqual({
+      "disposition-notification-to": "Alice <alice@example.net>",
+    })
   })
 
   it("second sync with no changes queries only the delta and inserts nothing", async () => {

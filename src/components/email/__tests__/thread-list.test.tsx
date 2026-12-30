@@ -46,6 +46,7 @@ import {
   createMessage,
   createThread,
 } from "@/services/db/__tests__/fixtures"
+import { updateMessage } from "@/services/db/messages"
 import {
   createTestExecutor,
   type TestExecutor,
@@ -154,6 +155,7 @@ interface RowSeed {
   fromName?: string
   fromAddress?: string
   snippet?: string
+  importance?: "high" | "low"
 }
 
 async function seedThread(
@@ -164,7 +166,7 @@ async function seedThread(
   const threadId = await createThread(executor, accountId, {
     subject: seed.subject,
   })
-  await createMessage(executor, {
+  const messageId = await createMessage(executor, {
     threadId,
     accountId,
     date: secondsAgo(seed.seconds),
@@ -175,6 +177,9 @@ async function seedThread(
     isRead: !seed.unread,
     hasAttachments: seed.attachments,
   })
+  if (seed.importance) {
+    await updateMessage(executor, messageId, { importance: seed.importance })
+  }
   await recomputeThreadCaches(executor, threadId)
   if (labelIds.length) {
     await setThreadLabels(executor, threadId, labelIds)
@@ -226,6 +231,43 @@ async function setupAccount(): Promise<string> {
 }
 
 describe("thread list rows", () => {
+  it("marks threads containing high-importance mail, but not low-importance ones", async () => {
+    const accountId = await createAccount(executor, "gmail")
+    const inbox = await createGmailLabel(
+      executor,
+      accountId,
+      "INBOX",
+      "INBOX",
+      "inbox"
+    )
+    const urgentId = await seedThread(accountId, [inbox], {
+      subject: "Urgent request",
+      seconds: 60,
+      importance: "high",
+    })
+    const lowId = await seedThread(accountId, [inbox], {
+      subject: "Low priority FYI",
+      seconds: 90,
+      importance: "low",
+    })
+    useAccountStore.setState({ activeAccountId: accountId, loaded: true })
+
+    const { container } = render(<ThreadList />)
+    await waitFor(() =>
+      expect(container.textContent).toContain("Urgent request")
+    )
+    const urgentRow = container.querySelector(
+      `[data-thread-row="${urgentId}"]`
+    )
+    const lowRow = container.querySelector(`[data-thread-row="${lowId}"]`)
+    expect(
+      urgentRow?.querySelector('[data-testid="thread-high-importance"]')
+    ).not.toBeNull()
+    expect(
+      lowRow?.querySelector('[data-testid="thread-high-importance"]')
+    ).toBeNull()
+  })
+
   it("emphasizes unread rows over read rows", async () => {
     await setupAccount()
     const { container } = render(<ThreadList />)

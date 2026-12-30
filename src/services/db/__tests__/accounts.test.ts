@@ -3,7 +3,12 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   flagAllAccountsForReauth,
   getTotalUnreadCount,
+  getAccount,
   listActiveAccounts,
+  normalizeSyncIntervalMinutes,
+  setAccountInstantUpdates,
+  setAccountSyncIntervalMinutes,
+  toEmailAccount,
 } from "../accounts"
 import { at, createAccount, createMessage, createThread } from "./fixtures"
 import { createTestExecutor, type TestExecutor } from "./test-executor"
@@ -180,6 +185,42 @@ describe("flagAllAccountsForReauth (task 5.4, restore side)", () => {
     expect((await listActiveAccounts(executor)).map((row) => row.id)).toEqual([
       gmail,
     ])
+  })
+
+  it("persists per-account sync cadence and instant updates (v22 columns)", async () => {
+    const accountId = await createAccount(executor, "imap")
+    const initial = await getAccount(executor, accountId)
+    expect(initial?.sync_interval_minutes).toBe(1)
+    expect(initial?.instant_updates).toBe(1)
+    expect(toEmailAccount(initial!)).toMatchObject({
+      syncIntervalMinutes: 1,
+      instantUpdates: true,
+    })
+
+    await setAccountSyncIntervalMinutes(executor, accountId, 15)
+    await setAccountInstantUpdates(executor, accountId, false)
+    const updated = await getAccount(executor, accountId)
+    expect(updated?.sync_interval_minutes).toBe(15)
+    expect(updated?.instant_updates).toBe(0)
+    expect(toEmailAccount(updated!)).toMatchObject({
+      syncIntervalMinutes: 15,
+      instantUpdates: false,
+    })
+
+    // 0 = manual only; absurd values clamp to the 1..60 range.
+    await setAccountSyncIntervalMinutes(executor, accountId, 0)
+    expect((await getAccount(executor, accountId))?.sync_interval_minutes).toBe(0)
+    await setAccountSyncIntervalMinutes(executor, accountId, 500)
+    expect((await getAccount(executor, accountId))?.sync_interval_minutes).toBe(60)
+  })
+
+  it("normalizes corrupt interval values to the historical 1-minute default", () => {
+    expect(normalizeSyncIntervalMinutes(undefined)).toBe(1)
+    expect(normalizeSyncIntervalMinutes(null)).toBe(1)
+    expect(normalizeSyncIntervalMinutes(Number.NaN)).toBe(1)
+    expect(normalizeSyncIntervalMinutes(0)).toBe(0)
+    expect(normalizeSyncIntervalMinutes(-5)).toBe(0)
+    expect(normalizeSyncIntervalMinutes(7.9)).toBe(7)
   })
 
   it("keeps restored mail readable offline while the flag is set", async () => {

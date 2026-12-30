@@ -439,6 +439,8 @@ function fakeGmailClient(): GmailClient {
     untrashMessage: vi.fn(async () => ({}) as never),
     deleteMessage: vi.fn(async () => {}),
     getProfile: vi.fn(async () => ({ emailAddress: "x@y.z" })),
+    getVacation: vi.fn(async () => ({}) as never),
+    updateVacation: vi.fn(async () => ({}) as never),
     listSendAs: vi.fn(async () => [{ sendAsEmail: "x@y.z", isPrimary: true }]),
     getAttachment: vi.fn(async () => ({}) as never),
     createLabel: vi.fn(async (input: { name: string }) => ({

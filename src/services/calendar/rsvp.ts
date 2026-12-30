@@ -105,9 +105,9 @@ export function rsvpAnswerLabel(partstat: string): string {
 export function rsvpAnswerBadgeClass(partstat: string): string {
   switch (partstat.toUpperCase()) {
     case "ACCEPTED":
-      return "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-500"
+      return "border-success/30 bg-success-surface text-success"
     case "TENTATIVE":
-      return "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-500"
+      return "border-warning/30 bg-warning-surface text-warning"
     case "DECLINED":
       return "border-destructive/30 bg-destructive/10 text-destructive"
     default:
@@ -237,10 +237,26 @@ export async function writeBackCaldavAttendee(
       sawRecurrenceId = true
     }
     const isAttendee = sawEvent && line.toUpperCase().startsWith("ATTENDEE")
-    if (isAttendee && line.toLowerCase().includes(`mailto:${needle}`)) {
-      out.push(line.replace(/PARTSTAT=[^;:]+/i, `PARTSTAT=${partstat}`))
-      attendeeUpdated = true
-      continue
+    if (isAttendee) {
+      const escapedNeedle = needle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      const mailtoMatch = new RegExp(
+        `mailto:${escapedNeedle}(?:[;:,\\s]|$)`,
+        "i"
+      ).test(line)
+      if (mailtoMatch) {
+        if (/PARTSTAT=[^;:]+/i.test(line)) {
+          out.push(line.replace(/PARTSTAT=[^;:]+/i, `PARTSTAT=${partstat}`))
+        } else {
+          const colon = line.indexOf(":")
+          out.push(
+            colon >= 0
+              ? `${line.slice(0, colon)};PARTSTAT=${partstat}${line.slice(colon)}`
+              : `${line};PARTSTAT=${partstat}`
+          )
+        }
+        attendeeUpdated = true
+        continue
+      }
     }
     out.push(line)
   }

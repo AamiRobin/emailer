@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { Loader2, Sparkles } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -77,12 +77,14 @@ export function DescribeRuleDialog({
 }: DescribeRuleDialogProps) {
   const [flow, setFlow] = useState<Flow>({ stage: "input" })
   const [description, setDescription] = useState("")
+  const requestIdRef = useRef(0)
 
   // Closing resets the flow (event-driven, not an effect): every close
   // path — Cancel, Esc, overlay, a successful derivation — funnels through
   // this handler, so a reopen always starts from a clean slate.
   const handleOpenChange = (next: boolean) => {
     if (!next) {
+      requestIdRef.current += 1
       setDescription("")
       setFlow({ stage: "input" })
     }
@@ -91,10 +93,12 @@ export function DescribeRuleDialog({
 
   const translate = () => {
     if (description.trim() === "") return
+    const reqId = ++requestIdRef.current
     setFlow({ stage: "translating" })
     try {
       void deriveRuleFromDescription(getExecutor(), description)
         .then((result) => {
+          if (reqId !== requestIdRef.current) return
           if (result.ok) {
             onDerived(result.candidate)
             handleOpenChange(false)
@@ -115,6 +119,7 @@ export function DescribeRuleDialog({
           }
         })
         .catch(() => {
+          if (reqId !== requestIdRef.current) return
           setFlow({
             stage: "error",
             message: failureCopy("provider"),
@@ -146,6 +151,8 @@ export function DescribeRuleDialog({
         </DialogHeader>
 
         <textarea
+          id="describe-rule-input"
+          aria-label="Rule description"
           data-testid="describe-rule-input"
           value={description}
           onChange={(event) => setDescription(event.target.value)}
@@ -157,6 +164,7 @@ export function DescribeRuleDialog({
         {flow.stage === "translating" && (
           <div
             data-testid="describe-rule-busy"
+            role="status"
             className="flex items-center justify-center gap-2 py-2 text-sm text-muted-foreground"
           >
             <Loader2 className="size-4 animate-spin" aria-hidden />
@@ -179,7 +187,7 @@ export function DescribeRuleDialog({
         {flow.stage === "error" && (
           <div
             data-testid="describe-rule-error"
-            role="status"
+            role="alert"
             className="flex flex-col items-start gap-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm"
           >
             <span className="text-destructive">{flow.message}</span>
@@ -198,7 +206,7 @@ export function DescribeRuleDialog({
           <Button
             variant="ghost"
             onClick={() => handleOpenChange(false)}
-            aria-label="Close describe a rule"
+            aria-label="Cancel"
           >
             Cancel
           </Button>

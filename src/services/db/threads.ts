@@ -66,6 +66,8 @@ export interface ThreadRow {
    * (task 3.5) renders NULL and 'primary' identically in the Primary tab.
    */
   category?: string | null
+  /** 1 when any message in the thread arrived high importance (migration v25). */
+  has_high_importance?: number
   gmail_thread_id: string | null
   folder_label_id: string | null
   is_archived: number
@@ -172,6 +174,7 @@ export async function recomputeThreadCaches(
     message_count: number
     unread_count: number
     has_attachments: number
+    has_high_importance: number
     first_message_at: number | null
     last_message_at: number | null
   }>(
@@ -179,6 +182,8 @@ export async function recomputeThreadCaches(
       COUNT(*) AS message_count,
       COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS unread_count,
       COALESCE(MAX(has_attachments), 0) AS has_attachments,
+      COALESCE(MAX(CASE WHEN importance = 'high' THEN 1 ELSE 0 END), 0)
+        AS has_high_importance,
       MIN(date) AS first_message_at,
       MAX(date) AS last_message_at
     FROM messages
@@ -202,15 +207,17 @@ export async function recomputeThreadCaches(
       message_count = $1,
       unread_count = $2,
       has_attachments = $3,
-      first_message_at = $4,
-      last_message_at = $5,
-      snippet = $6,
-      participants = $7
-    WHERE id = $8`,
+      has_high_importance = $4,
+      first_message_at = $5,
+      last_message_at = $6,
+      snippet = $7,
+      participants = $8
+    WHERE id = $9`,
     [
       agg?.message_count ?? 0,
       agg?.unread_count ?? 0,
       agg?.has_attachments ?? 0,
+      agg?.has_high_importance ?? 0,
       agg?.first_message_at ?? null,
       agg?.last_message_at ?? null,
       latest?.snippet ?? null,

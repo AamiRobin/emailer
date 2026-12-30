@@ -4,6 +4,7 @@ import { encryptCredentials } from "../crypto/credentials"
 import { getExecutor } from "../db/executor"
 import { updateCredentials } from "../db/accounts"
 import type {
+  AutoReplySettings,
   ConnectionTestResult,
   DeltaSyncResult,
   EmailAccount,
@@ -21,12 +22,15 @@ import type {
 } from "./types"
 import { ProviderAuthError } from "./types"
 import { parseAuthResults } from "./auth-results"
+import { parseImportanceHeaders } from "./importance"
 import {
   GraphApiError,
   createGraphClient,
   validatedGraphLink,
 } from "./graph-api"
 import type {
+  GraphAutomaticRepliesSetting,
+  GraphDateTimeTimeZone,
   GraphFolder,
   GraphMessage,
   GraphMessageBody,
@@ -286,6 +290,11 @@ export function mapGraphMessage(message: GraphMessage): NormalizedMessage {
     // the gmail/imap mappers.
     listUnsubscribe: firstHeaderValue(message, "List-Unsubscribe"),
     listUnsubscribePost: firstHeaderValue(message, "List-Unsubscribe-Post"),
+    readReceiptTo: firstHeaderValue(message, "Disposition-Notification-To"),
+    importance: parseImportanceHeaders(
+      firstHeaderValue(message, "Importance"),
+      firstHeaderValue(message, "X-Priority")
+    ),
     // TS-side REST (like Gmail): parse Authentication-Results HERE at
     // ingestion with the shared compact grammar (design D10).
     authResults: parseAuthResults(headerValues(message, "Authentication-Results")),
@@ -410,6 +419,187 @@ export function graphMessageFromSendInput(input: SendEmailInput): Record<string,
 // ---------------------------------------------------------------------------
 // Provider
 // ---------------------------------------------------------------------------
+
+/** Minimal HTML escaping for auto-reply bodies (Graph expects HTML). */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+}
+
+/** Plain-text auto-reply body → the HTML fragment Graph stores. */
+function plainTextToAutoReplyHtml(text: string): string {
+  return `<html><body><p>${escapeHtml(text).replace(/\r\n|\r|\n/g, "<br>")}</p></body></html>`
+}
+
+/** Graph's stored auto-reply HTML → editable plain text. Conservative:
+ * unknown markup is stripped, block/line breaks become newlines, and the
+ * handful of entities Outlook emits are decoded. */
+function autoReplyHtmlToPlainText(html: string): string {
+  if (!html) return ""
+  if (!/<[a-z!/][^>]*>/i.test(html)) return html
+  const decoded = html
+    .replace(/<\s*br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|li|tr|h[1-6])\s*>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&amp;/gi, "&")
+  return decoded.replace(/\n{3,}/g, "\n\n").trim()
+}
+
+/** Format unix seconds as Graph's UTC dateTimeTimeZone. */
+function toGraphDateTime(seconds: number): GraphDateTimeTimeZone {
+  const iso = new Date(seconds * 1000).toISOString()
+  return {
+    dateTime: iso.replace(/\.\d+Z$/, ".0000000"),
+    timeZone: "UTC",
+  }
+}
+
+/** Convert a wall-clock dateTime in an IANA time zone to epoch ms. */
+function zonedWallTimeToEpoch(raw: string, timeZone: string): number | null {
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?$/.exec(raw)
+  if (!match) return null
+  const wallMs = Date.UTC(
+    Number(match[1]),
+    Number(match[2]) - 1,
+    Number(match[3]),
+    Number(match[4]),
+    Number(match[5]),
+    Number(match[6] ?? "0")
+  )
+  try {
+    const formatter = new Intl.DateTimeFormat("en-US", {
+      timeZone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    })
+    const partsOf = (ms: number): Record<string, number> => {
+      const result: Record<string, number> = {}
+      for (const part of formatter.formatToParts(new Date(ms))) {
+        if (part.type !== "literal") result[part.type] = Number(part.value)
+      }
+      return result
+    }
+    let guess = wallMs
+    for (let pass = 0; pass < 2; pass++) {
+      const p = partsOf(guess)
+      const rendered = Date.UTC(
+        p.year,
+        p.month - 1,
+        p.day,
+        p.hour,
+        p.minute,
+        p.second
+      )
+      guess = wallMs - (rendered - guess)
+    }
+    const check = partsOf(guess)
+    if (
+      check.year !== Number(match[1]) ||
+      check.month !== Number(match[2]) ||
+      check.day !== Number(match[3]) ||
+      check.hour !== Number(match[4]) ||
+      check.minute !== Number(match[5])
+    ) {
+      return null
+    }
+    return guess
+  } catch {
+    return null
+  }
+}
+
+/** Graph dateTimeTimeZone → unix seconds (null when absent/unparseable).
+ * UTC and IANA zones convert exactly; unknown Windows zone names fall
+ * back to treating the wall time as UTC so the schedule still survives a
+ * read/edit round-trip at the right wall-clock time. */
+export function parseGraphDateTime(
+  value: GraphDateTimeTimeZone | null | undefined
+): number | null {
+  if (!value?.dateTime) return null
+  const raw = value.dateTime.trim()
+  if (!raw) return null
+  if (/(Z|[+-]\d{2}:?\d{2})$/i.test(raw)) {
+    const parsed = Date.parse(raw)
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null
+  }
+  const zone = value.timeZone?.trim() ?? ""
+  if (!zone || /^(utc|gmt|etc\/utc|coordinated universal time)$/i.test(zone)) {
+    const parsed = Date.parse(`${raw}Z`)
+    return Number.isFinite(parsed) ? Math.floor(parsed / 1000) : null
+  }
+  const zoned = zonedWallTimeToEpoch(raw, zone)
+  if (zoned !== null) return Math.floor(zoned / 1000)
+  const fallback = Date.parse(`${raw}Z`)
+  return Number.isFinite(fallback) ? Math.floor(fallback / 1000) : null
+}
+
+/** Graph automaticRepliesSetting → provider-agnostic settings. */
+export function graphAutoReplyToSettings(
+  setting: GraphAutomaticRepliesSetting
+): AutoReplySettings {
+  const status = (setting.status ?? "").toLowerCase()
+  const audience = (setting.externalAudience ?? "").toLowerCase()
+  return {
+    enabled:
+      status === "alwaysenabled" ||
+      status === "always" ||
+      status === "scheduled",
+    subject: "",
+    body: autoReplyHtmlToPlainText(
+      setting.externalReplyMessage || setting.internalReplyMessage || ""
+    ),
+    startsAt: parseGraphDateTime(setting.scheduledStartDateTime),
+    endsAt: parseGraphDateTime(setting.scheduledEndDateTime),
+    audience:
+      audience === "contactsonly" || audience === "contacts"
+        ? "contacts"
+        : audience === "none"
+          ? "organization"
+          : "everyone",
+  }
+}
+
+/** Provider-agnostic settings → Graph automaticRepliesSetting PATCH value. */
+export function settingsToGraphAutoReply(
+  settings: AutoReplySettings
+): GraphAutomaticRepliesSetting {
+  const scheduled = settings.startsAt !== null && settings.endsAt !== null
+  return {
+    status: !settings.enabled
+      ? "disabled"
+      : scheduled
+        ? "scheduled"
+        : "alwaysEnabled",
+    externalAudience:
+      settings.audience === "contacts"
+        ? "contactsOnly"
+        : settings.audience === "organization"
+          ? "none"
+          : "all",
+    internalReplyMessage: plainTextToAutoReplyHtml(settings.body),
+    externalReplyMessage: plainTextToAutoReplyHtml(settings.body),
+    ...(scheduled
+      ? {
+          scheduledStartDateTime: toGraphDateTime(settings.startsAt as number),
+          scheduledEndDateTime: toGraphDateTime(settings.endsAt as number),
+        }
+      : {}),
+  }
+}
 
 export interface MicrosoftGraphProviderDeps {
   /** Injectable fetch (tests); default is globalThis.fetch. */
@@ -941,7 +1131,8 @@ export function createMicrosoftGraphProvider(
       // flow depends on (Message-ID dedupe, In-Reply-To/References
       // threading, frozen PGP/MIME) — see the module comment for the
       // sendMail trade-off. /send files the sent copy in Sent Items.
-      const mime = input.pgpMime ?? buildMimeMessage(input).mime
+      const mime =
+        input.rawMime ?? input.pgpMime ?? buildMimeMessage(input).mime
       const draft = await client.createDraft()
       await client.setDraftMime(draft.id, mime)
       await client.sendDraft(draft.id)
@@ -969,6 +1160,17 @@ export function createMicrosoftGraphProvider(
         const destinationId = await resolveFolderId(folder)
         await client.moveMessage(draft.id, destinationId)
       }
+    },
+
+    async getAutoReplySettings(): Promise<AutoReplySettings> {
+      const mailbox = await client.getMailboxSettings()
+      return graphAutoReplyToSettings(mailbox.automaticRepliesSetting ?? {})
+    },
+
+    async setAutoReplySettings(settings: AutoReplySettings): Promise<void> {
+      await client.updateMailboxSettings({
+        automaticRepliesSetting: settingsToGraphAutoReply(settings),
+      })
     },
 
     async testConnection(): Promise<ConnectionTestResult> {

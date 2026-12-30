@@ -123,6 +123,12 @@ pub struct ImapMessage {
     /// `List-Unsubscribe-Post` header value, verbatim (RFC 8058, one-click
     /// = "List-Unsubscribe=One-Click"). None when absent.
     pub list_unsubscribe_post: Option<String>,
+    /// `Disposition-Notification-To` header value, verbatim (RFC 8098 read
+    /// receipt request). None when absent.
+    pub disposition_notification_to: Option<String>,
+    /// "high" or "low" parsed from the Importance / X-Priority headers;
+    /// None when normal or absent. Drives the thread-list importance mark.
+    pub importance: Option<String>,
     /// Consolidated SPF/DKIM/DMARC verdicts from the message's
     /// `Authentication-Results` headers (task 2.1, design D10), compact
     /// "spf=pass;dkim=fail;dmarc=none" — see `auth_results::parse_auth_results`
@@ -141,6 +147,20 @@ pub struct ImapMessage {
     /// Size of the raw RFC 822 source in octets.
     pub size: u32,
     pub attachments: Vec<ImapAttachment>,
+}
+
+/// Outcome of one IMAP IDLE wait (RFC 2177).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum IdleWaitStatus {
+    /// The server announced a mailbox change (EXISTS/EXPUNGE/RECENT/…).
+    Changed,
+    /// The wait window elapsed with no server data — reconnect and re-IDLE.
+    Timeout,
+    /// The frontend asked to stop waiting (or the sender was dropped).
+    Cancelled,
+    /// The server does not advertise IDLE — the caller falls back to polling.
+    Unsupported,
 }
 
 /// Snapshot of the selected mailbox state (from SELECT).

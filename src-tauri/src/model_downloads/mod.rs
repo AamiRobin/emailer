@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter, Runtime, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 
 /// Progress events (`{modelId, received, total}`), emitted at most once
 /// per [`PROGRESS_EMIT_INTERVAL`] bytes — the same channel shape the
@@ -214,6 +214,37 @@ impl<R: Runtime> DownloadEvents for TauriDownloadEvents<R> {
 /// the real name. On success the caller gets [`DownloadResult`] plus the
 /// `models://download-finished` event; the frontend records the state row
 /// (Rust never touches the app database).
+/// Maximum single model download size (512 MiB — generous for BGE-small
+/// ~134 MB and whisper base ~148 MB while preventing disk-fill DoS).
+const MAX_MODEL_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Allowed model download hosts in production Tauri invocations.
+fn is_allowed_model_url(url: &str) -> bool {
+    if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || url.contains('@')
+    {
+        return false;
+    }
+    let Some(host) = parsed.host_str() else {
+        return false;
+    };
+    let lower = host.to_ascii_lowercase();
+    lower == "huggingface.co"
+        || lower.ends_with(".huggingface.co")
+        || lower == "hf.co"
+        || lower.ends_with(".hf.co")
+        || lower.ends_with(".xethub.hf.co")
+}
+
+/// Download a single model file to `dest_dir` inside the app data dir.
 #[tauri::command]
 pub async fn download_model<R: Runtime>(
     app: AppHandle<R>,
@@ -223,13 +254,30 @@ pub async fn download_model<R: Runtime>(
     expected_sha256: String,
     dest_dir: String,
 ) -> Result<DownloadResult, ModelDownloadError> {
+    if !is_allowed_model_url(&url) {
+        return Err(ModelDownloadError::network(
+            "model downloads must use an allowlisted HTTPS Hugging Face host".into(),
+        ));
+    }
+    let app_data = app
+        .path()
+        .app_data_dir()
+        .map_err(|error| ModelDownloadError::io(format!("app data dir unavailable: {error}")))?;
+    let canon_root = std::fs::canonicalize(&app_data).unwrap_or(app_data);
+    let dest = PathBuf::from(&dest_dir);
+    let check_target = resolve_against_existing_ancestor(&dest)?;
+    if !check_target.starts_with(&canon_root) {
+        return Err(ModelDownloadError::io(
+            "dest_dir must live inside the application data directory".into(),
+        ));
+    }
     let cancel = register_download(&state, &model_id)?;
     let events = TauriDownloadEvents { app, model_id: model_id.clone() };
     let result = run_download(
         &model_id,
         &url,
         &expected_sha256,
-        Path::new(&dest_dir),
+        &check_target,
         &cancel,
         &events,
     )
@@ -239,9 +287,53 @@ pub async fn download_model<R: Runtime>(
     state
         .0
         .lock()
-        .expect("model downloads registry")
+        .unwrap_or_else(|e| e.into_inner())
         .remove(&model_id);
     result
+}
+
+fn resolve_against_existing_ancestor(path: &Path) -> Result<PathBuf, ModelDownloadError> {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(ModelDownloadError::io("dest_dir must not contain '..'".into()));
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err(ModelDownloadError::io(
+                "dest_dir must not be a symlink".into(),
+            ));
+        }
+        return std::fs::canonicalize(path)
+            .map_err(|error| ModelDownloadError::io(format!("dest_dir unavailable: {error}")));
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = path;
+    while std::fs::symlink_metadata(cursor).is_err() {
+        let Some(name) = cursor.file_name() else {
+            return Err(ModelDownloadError::io("dest_dir has no existing ancestor".into()));
+        };
+        if name == ".." {
+            return Err(ModelDownloadError::io("dest_dir must not contain '..'".into()));
+        }
+        suffix.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return Err(ModelDownloadError::io("dest_dir has no existing ancestor".into()));
+        };
+        cursor = parent;
+    }
+    if std::fs::symlink_metadata(cursor).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(ModelDownloadError::io(
+            "dest_dir ancestor must not be a symlink".into(),
+        ));
+    }
+    let mut resolved = std::fs::canonicalize(cursor)
+        .map_err(|error| ModelDownloadError::io(format!("dest_dir unavailable: {error}")))?;
+    for part in suffix.into_iter().rev() {
+        resolved.push(part);
+    }
+    Ok(resolved)
 }
 
 /// Flag the running download for `model_id`. Returns false when nothing
@@ -292,22 +384,45 @@ async fn run_download(
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(30))
         .read_timeout(std::time::Duration::from_secs(60))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 10 || !is_allowed_model_url(attempt.url().as_str()) {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()
-        .map_err(|error| ModelDownloadError::network(error.to_string()))?;
+        .map_err(|error| ModelDownloadError::network(error.without_url().to_string()))?;
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|error| ModelDownloadError::network(error.to_string()))?;
+        .map_err(|error| ModelDownloadError::network(error.without_url().to_string()))?;
     if !response.status().is_success() {
         return Err(ModelDownloadError::network(format!(
-            "HTTP {} for {url}",
+            "HTTP {} while downloading model",
             response.status().as_u16()
         )));
     }
     let total = response.content_length();
+    if let Some(len) = total {
+        if len > MAX_MODEL_BYTES {
+            return Err(ModelDownloadError::network(
+                "model file exceeds maximum allowed download size".into(),
+            ));
+        }
+    }
 
-    let mut temp = File::create(&temp_path)
+    if let Ok(meta) = std::fs::symlink_metadata(&temp_path) {
+        if !meta.is_file() {
+            return Err(ModelDownloadError::io("refusing symlink temp download target".into()));
+        }
+        let _ = std::fs::remove_file(&temp_path);
+    }
+    let mut temp = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp_path)
         .map_err(|error| ModelDownloadError::io(format!("create temp file: {error}")))?;
     let mut stream = response.bytes_stream();
     let mut received: u64 = 0;
@@ -324,15 +439,22 @@ async fn run_download(
             Err(error) => {
                 drop(temp);
                 let _ = std::fs::remove_file(&temp_path);
-                return Err(ModelDownloadError::network(error.to_string()));
+                return Err(ModelDownloadError::network(error.without_url().to_string()));
             }
         };
+        received = received.saturating_add(chunk.len() as u64);
+        if received > MAX_MODEL_BYTES {
+            drop(temp);
+            let _ = std::fs::remove_file(&temp_path);
+            return Err(ModelDownloadError::network(
+                "model download exceeded maximum allowed size".into(),
+            ));
+        }
         if let Err(error) = temp.write_all(&chunk) {
             drop(temp);
             let _ = std::fs::remove_file(&temp_path);
             return Err(ModelDownloadError::io(format!("write temp file: {error}")));
         }
-        received += chunk.len() as u64;
         if received - last_emitted >= PROGRESS_EMIT_INTERVAL {
             last_emitted = received;
             events.progress(received, total);
@@ -397,7 +519,7 @@ fn register_download(
     state: &ModelDownloadsState,
     model_id: &str,
 ) -> Result<Arc<AtomicBool>, ModelDownloadError> {
-    let mut registry = state.0.lock().expect("model downloads registry");
+    let mut registry = state.0.lock().unwrap_or_else(|e| e.into_inner());
     if registry.contains_key(model_id) {
         return Err(ModelDownloadError::already_running(model_id));
     }
@@ -411,7 +533,7 @@ fn flag_cancel(state: &ModelDownloadsState, model_id: &str) -> bool {
     let flag = state
         .0
         .lock()
-        .expect("model downloads registry")
+        .unwrap_or_else(|e| e.into_inner())
         .get(model_id)
         .cloned();
     match flag {
@@ -785,5 +907,51 @@ mod tests {
         assert_eq!(normalize_sha256(upper).unwrap(), upper.to_ascii_lowercase());
         assert_eq!(normalize_sha256("  abcd  ").unwrap_err().kind, "config");
         assert_eq!(normalize_sha256("abc").unwrap_err().kind, "config");
+    }
+
+    #[test]
+    fn model_url_allowlist_accepts_hf_https_and_rejects_others() {
+        assert!(is_allowed_model_url(
+            "https://huggingface.co/org/repo/resolve/main/model.bin"
+        ));
+        assert!(is_allowed_model_url(
+            "https://cdn-lfs.huggingface.co/abc/model.bin"
+        ));
+        assert!(is_allowed_model_url(
+            "https://cas-bridge.xethub.hf.co/obj/model.bin"
+        ));
+        for bad in [
+            "http://huggingface.co/org/repo/resolve/main/model.bin",
+            "https://evil.com/model.bin",
+            "https://huggingface.co.evil.com/model.bin",
+            "https://user:pass@huggingface.co/model.bin",
+            "https://huggingface.co/model.bin\n",
+            "file:///etc/passwd",
+        ] {
+            assert!(!is_allowed_model_url(bad), "expected {bad} to be rejected");
+        }
+    }
+
+    #[test]
+    fn resolve_against_existing_ancestor_rejects_traversal_and_dangling_symlink() {
+        let dir = std::env::temp_dir().join(format!(
+            "emailer-model-dl-resolve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let nested = dir.join("a").join("b");
+        let resolved = resolve_against_existing_ancestor(&nested).unwrap();
+        let canon_dir = std::fs::canonicalize(&dir).unwrap();
+        assert_eq!(resolved, canon_dir.join("a").join("b"));
+        assert!(resolve_against_existing_ancestor(&dir.join("..").join("escape")).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("dangling");
+            std::os::unix::fs::symlink(dir.join("missing-target"), &link).unwrap();
+            assert!(resolve_against_existing_ancestor(&link).is_err());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

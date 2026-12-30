@@ -293,8 +293,11 @@ fn set_owner_only_permissions(path: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        match fs::metadata(path) {
+        match fs::symlink_metadata(path) {
             Ok(metadata) => {
+                if !metadata.is_file() {
+                    return Err(format!("refusing to restrict non-regular file {}", path.display()));
+                }
                 let mut permissions = metadata.permissions();
                 permissions.set_mode(0o600);
                 fs::set_permissions(path, permissions)

@@ -4,13 +4,16 @@ import {
   CalendarDays,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Pencil,
   RefreshCw,
   Trash2,
+  Upload,
   WifiOff,
   X,
 } from "lucide-react"
+import { toast } from "sonner"
 import {
   addMinutes,
   format,
@@ -28,6 +31,14 @@ import { Separator } from "@/components/ui/separator"
 import type { CalendarEvent } from "@/services/calendar/events"
 import { getCalendarEvent } from "@/services/calendar/events"
 import { deleteEvent } from "@/services/calendar/event-writes"
+import {
+  exportEventToIcs,
+  type ExportIcsDeps,
+} from "@/services/calendar/ics-export"
+import {
+  pickIcsFile,
+  type IcsImportDeps,
+} from "@/services/calendar/ics-import"
 import { extractJoinLink } from "@/services/calendar/join-links"
 import {
   rsvpAnswerBadgeClass,
@@ -37,6 +48,7 @@ import { useOnlineStore } from "@/stores/online-store"
 import { useUiStore } from "@/stores/ui-store"
 import { EventDialog } from "./event-dialog"
 import type { EventDialogRequest } from "./event-dialog"
+import { IcsPreviewDialog } from "./ics-preview-dialog"
 import {
   eventColor,
   eventDayKeys,
@@ -89,11 +101,17 @@ export interface CalendarViewProps {
   onCreateEvent?: (start: Date, end: Date) => void
   /** Test/deep-link seam: the initially focused date. Default: today. */
   initialFocusDate?: Date
+  /** Test seam for .ics export (save dialog + file writer). */
+  exportDeps?: ExportIcsDeps
+  /** Test seam for the .ics import file picker + text reader. */
+  importDeps?: IcsImportDeps
 }
 
 export function CalendarView({
   onCreateEvent,
   initialFocusDate,
+  exportDeps,
+  importDeps,
 }: CalendarViewProps = {}) {
   const [unit, setUnit] = useState<CalendarViewUnit>("month")
   const [focusDate, setFocusDate] = useState<Date>(() =>
@@ -110,6 +128,9 @@ export function CalendarView({
   /** Delete-from-the-card state (dialog delete surfaces in the dialog). */
   const [deleteBusy, setDeleteBusy] = useState(false)
   const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [exportBusy, setExportBusy] = useState(false)
+  const [importBusy, setImportBusy] = useState(false)
+  const [importIcs, setImportIcs] = useState<string | null>(null)
 
   const grid = useMemo(() => gridRangeFor(focusDate, unit), [focusDate, unit])
   const rangeStartSec = Math.floor(grid.start.getTime() / 1000)
@@ -117,6 +138,16 @@ export function CalendarView({
   const { events, calendars, loading, reload } = useCalendarEvents(
     rangeStartSec,
     rangeEndSec
+  )
+  // The hook keeps the previous range's rows until the new query lands;
+  // the agenda list filters to the active range so a view switch never
+  // briefly lists out-of-range events from the month grid.
+  const agendaEvents = useMemo(
+    () =>
+      events.filter(
+        (event) => event.endAt > rangeStartSec && event.startAt < rangeEndSec
+      ),
+    [events, rangeStartSec, rangeEndSec]
   )
   const online = useOnlineStore((state) => state.online)
   const setView = useUiStore((state) => state.setView)
@@ -211,6 +242,44 @@ export function CalendarView({
     })
   }
 
+  const handleImportIcs = () => {
+    setImportBusy(true)
+    void pickIcsFile(importDeps)
+      .then((text) => {
+        if (text !== null) setImportIcs(text)
+      })
+      .catch((error: unknown) => {
+        console.warn("[calendar-view] ics import read failed", error)
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Could not read the .ics file."
+        )
+      })
+      .finally(() => setImportBusy(false))
+  }
+
+  const handleExportSelected = () => {
+    setExportBusy(true)
+    void resolveSelectedMaster()
+      .then(async (event) => {
+        if (!event) return
+        const result = await exportEventToIcs(event, exportDeps)
+        if (result.status === "saved") {
+          toast.success("Event exported as .ics")
+        }
+      })
+      .catch((error: unknown) => {
+        console.warn("[calendar-view] export failed", error)
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Could not export the event."
+        )
+      })
+      .finally(() => setExportBusy(false))
+  }
+
   const handleDeleteSelected = () => {
     setDeleteBusy(true)
     setDeleteError(null)
@@ -287,7 +356,7 @@ export function CalendarView({
             data-testid="calendar-unit-toggle"
             className="ml-1 flex items-center rounded-lg border bg-muted/40 p-0.5 text-xs"
           >
-            {(["month", "week", "day"] as const).map((option) => (
+            {(["month", "week", "day", "agenda"] as const).map((option) => (
               <button
                 key={option}
                 type="button"
@@ -306,6 +375,16 @@ export function CalendarView({
               </button>
             ))}
           </div>
+          <Button
+            variant="ghost"
+            size="sm"
+            data-testid="calendar-import-ics"
+            disabled={importBusy}
+            onClick={handleImportIcs}
+          >
+            <Upload />
+            {importBusy ? "Importing…" : "Import .ics"}
+          </Button>
           <Button
             variant="ghost"
             size="sm"
@@ -367,8 +446,10 @@ export function CalendarView({
           }
           deleteBusy={deleteBusy}
           deleteError={deleteError}
+          exportBusy={exportBusy}
           onEdit={handleEditSelected}
           onDelete={handleDeleteSelected}
+          onExport={handleExportSelected}
           onClose={() => setSelectedEventId(null)}
         />
       )}
@@ -387,6 +468,8 @@ export function CalendarView({
           onCellDoubleClick={handleSlotDoubleClick}
           onShowMore={showMore}
         />
+      ) : unit === "agenda" ? (
+        <AgendaView events={agendaEvents} onEventClick={openEvent} />
       ) : (
         <TimeGrid
           days={grid.days}
@@ -403,6 +486,17 @@ export function CalendarView({
         request={dialogRequest}
         onSaved={reload}
       />
+      {importIcs !== null && (
+        <IcsPreviewDialog
+          open
+          onOpenChange={(next) => {
+            if (next) return
+            setImportIcs(null)
+            reload()
+          }}
+          loadIcs={async () => importIcs}
+        />
+      )}
     </div>
   )
 }
@@ -438,16 +532,20 @@ function EventDetailsCard({
   sourceName,
   deleteBusy,
   deleteError,
+  exportBusy,
   onEdit,
   onDelete,
+  onExport,
   onClose,
 }: {
   event: CalendarEvent
   sourceName: string | undefined
   deleteBusy: boolean
   deleteError: string | null
+  exportBusy: boolean
   onEdit: () => void
   onDelete: () => void
+  onExport: () => void
   onClose: () => void
 }) {
   const color = eventColor(event)
@@ -556,6 +654,17 @@ function EventDetailsCard({
           <Button
             variant="outline"
             size="xs"
+            className="gap-1"
+            data-testid="calendar-event-export"
+            disabled={exportBusy}
+            onClick={onExport}
+          >
+            <Download className="size-3" />
+            {exportBusy ? "Exporting…" : "Export .ics"}
+          </Button>
+          <Button
+            variant="outline"
+            size="xs"
             className="gap-1 text-destructive hover:text-destructive"
             data-testid="calendar-event-delete"
             disabled={deleteBusy}
@@ -574,6 +683,135 @@ function EventDetailsCard({
       >
         <X />
       </Button>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// Agenda view
+// ---------------------------------------------------------------------------
+
+/** The local calendar day an agenda row is grouped under: all-day events
+ * anchor to their UTC date (the storage convention), timed events to the
+ * local day they start on. */
+function agendaDayOf(event: CalendarEvent): Date {
+  if (event.allDay) {
+    const [year, month, day] = new Date(event.startAt * 1000)
+      .toISOString()
+      .slice(0, 10)
+      .split("-")
+      .map(Number)
+    return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1)
+  }
+  return startOfDay(fromUnixTime(event.startAt))
+}
+
+/**
+ * Upcoming-events list for the focused range (next 30 days): one group per
+ * day, all-day events first, then timed events by start time. Clicking a
+ * row selects the event and opens the same details card as the grids.
+ */
+function AgendaView({
+  events,
+  onEventClick,
+}: {
+  events: CalendarEvent[]
+  onEventClick: (eventId: string) => void
+}) {
+  const groups = useMemo(() => {
+    const items = events
+      .map((event) => ({ event, day: agendaDayOf(event) }))
+      .sort((left, right) => {
+        const dayDiff = left.day.getTime() - right.day.getTime()
+        if (dayDiff !== 0) return dayDiff
+        if (left.event.allDay !== right.event.allDay) {
+          return left.event.allDay ? -1 : 1
+        }
+        return left.event.startAt - right.event.startAt
+      })
+    const result: { key: string; date: Date; events: CalendarEvent[] }[] = []
+    for (const item of items) {
+      const key = localDayKey(item.day)
+      const last = result[result.length - 1]
+      if (last && last.key === key) {
+        last.events.push(item.event)
+      } else {
+        result.push({ key, date: item.day, events: [item.event] })
+      }
+    }
+    return result
+  }, [events])
+
+  return (
+    <div
+      data-testid="calendar-agenda"
+      className="min-h-0 flex-1 overflow-y-auto"
+    >
+      {groups.map((group) => (
+        <section
+          key={group.key}
+          data-testid="calendar-agenda-day"
+          data-date={group.key}
+          className="border-b last:border-b-0"
+        >
+          <h3 className="sticky top-0 z-10 bg-background/95 px-4 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground backdrop-blur">
+            {isToday(group.date) ? "Today · " : ""}
+            {format(group.date, "EEE, MMM d, yyyy")}
+          </h3>
+          <div className="divide-y divide-border/60">
+            {group.events.map((event) => {
+              const color = eventColor(event)
+              return (
+                <button
+                  key={event.id}
+                  type="button"
+                  data-testid="calendar-agenda-event"
+                  data-event-id={event.id}
+                  className="flex w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-accent"
+                  onClick={() => onEventClick(event.id)}
+                >
+                  <span className="w-16 shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {event.allDay
+                      ? "All day"
+                      : format(fromUnixTime(event.startAt), "h:mm a")}
+                  </span>
+                  <span
+                    aria-hidden
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ backgroundColor: color.dot }}
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span
+                      className={cn(
+                        "block truncate text-sm text-foreground",
+                        event.status === "cancelled" &&
+                          "line-through opacity-60"
+                      )}
+                    >
+                      {event.summary ?? "(untitled)"}
+                    </span>
+                    {event.location && (
+                      <span className="block truncate text-xs text-muted-foreground">
+                        {event.location}
+                      </span>
+                    )}
+                  </span>
+                  {!event.allDay && (
+                    <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
+                      {format(
+                        fromUnixTime(
+                          Math.max(event.endAt, event.startAt + 1)
+                        ),
+                        "h:mm a"
+                      )}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      ))}
     </div>
   )
 }

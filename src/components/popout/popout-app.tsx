@@ -10,6 +10,8 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Toaster } from "@/components/ui/sonner"
+import { getComposerKeyActions } from "@/components/composer/composer-key-actions"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { Titlebar } from "@/components/layout/titlebar"
 import { ThreadView } from "@/components/email/thread-view"
 import { initAccountStore, useAccountStore } from "@/stores/account-store"
@@ -138,7 +140,10 @@ export function PopoutApp() {
     return (
       <div className="flex h-screen flex-col bg-background text-foreground">
         <Titlebar />
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+        <div
+          role="alert"
+          className="ui-selectable flex flex-1 items-center justify-center p-4 text-center text-sm text-destructive"
+        >
           {bootError}
         </div>
       </div>
@@ -149,7 +154,10 @@ export function PopoutApp() {
     return (
       <div className="flex h-screen flex-col bg-background text-foreground">
         <Titlebar />
-        <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+        <div
+          role="status"
+          className="flex flex-1 items-center justify-center text-sm text-muted-foreground"
+        >
           Loading…
         </div>
       </div>
@@ -160,17 +168,21 @@ export function PopoutApp() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground">
       <Titlebar />
       <div className="min-h-0 flex-1 overflow-hidden" data-testid="popout-thread">
-        <ThreadView />
+        <ErrorBoundary label="the thread view">
+          <ThreadView />
+        </ErrorBoundary>
       </div>
       {composerOpen && (
-        <div
-          data-testid="composer-overlay"
-          className="fixed inset-0 z-40 bg-background"
-        >
-          <Suspense fallback={null}>
-            <Composer />
-          </Suspense>
-        </div>
+        <ErrorBoundary label="the composer">
+          <div
+            data-testid="composer-overlay"
+            className="fixed inset-0 z-40 bg-background"
+          >
+            <Suspense fallback={null}>
+              <Composer />
+            </Suspense>
+          </div>
+        </ErrorBoundary>
       )}
       {closeGuardOpen && (
         <Dialog open onOpenChange={setCloseGuardOpen}>
@@ -202,11 +214,20 @@ export function PopoutApp() {
               </Button>
               <Button
                 onClick={() => {
-                  // Keep the autosaved draft: hide the composer, then close.
-                  useComposerStore.getState().close()
-                  useUiStore.getState().setComposerOpen(false)
+                  // Flush the current draft before destroying the window.
                   setCloseGuardOpen(false)
-                  void forceClosePopout().catch(() => {})
+                  const actions = getComposerKeyActions()
+                  const flush = actions?.keepDraftAndClose
+                    ? Promise.resolve(actions.keepDraftAndClose())
+                    : Promise.resolve().then(() => {
+                        useComposerStore.getState().close()
+                        useUiStore.getState().setComposerOpen(false)
+                      })
+                  void flush.then(() => {
+                    if (!useUiStore.getState().composerOpen) {
+                      void forceClosePopout().catch(() => {})
+                    }
+                  })
                 }}
               >
                 Save &amp; close

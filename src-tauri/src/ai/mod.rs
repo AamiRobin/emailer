@@ -768,6 +768,7 @@ fn non_empty(value: Option<&str>) -> Option<&str> {
 /// Returns `{ content, model }` or a structured error
 /// `{ kind, message, status? }` — never a panic, never the key.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn ai_chat(
     state: State<'_, AiState>,
     provider: String,
@@ -911,7 +912,7 @@ mod tests {
 
     #[test]
     fn quick_reply_budget_is_looser_than_the_default_and_independent() {
-        assert!(QUICK_REPLIES_LIMIT > DEFAULT_LIMIT);
+        const { assert!(QUICK_REPLIES_LIMIT > DEFAULT_LIMIT) };
         let limiter = RateLimiter::new();
         // Exhaust the summaries budget (the tightest) first…
         for _ in 0..SUMMARIES_LIMIT {
@@ -1260,7 +1261,7 @@ mod tests {
                     let inner = open_start + open.len();
                     if let Some(rel) = lower[inner..].find(&close) {
                         let end = inner + rel + close.len();
-                        if earliest.map_or(true, |(o, _)| open_start < o) {
+                        if earliest.is_none_or(|(o, _)| open_start < o) {
                             earliest = Some((open_start, end));
                         }
                     }
@@ -1277,7 +1278,7 @@ mod tests {
             for tag in REASONING_TAGS {
                 let open = format!("<{tag}>");
                 if let Some(open_start) = lower.find(&open) {
-                    if cut.map_or(true, |o| open_start < o) {
+                    if cut.is_none_or(|o| open_start < o) {
                         cut = Some(open_start);
                     }
                 }
@@ -1293,7 +1294,7 @@ mod tests {
                 let close = format!("</{tag}>");
                 if let Some(close_start) = lower.find(&close) {
                     let end = close_start + close.len();
-                    if cut.map_or(true, |e| end > e) {
+                    if cut.is_none_or(|e| end > e) {
                         cut = Some(end);
                     }
                 }

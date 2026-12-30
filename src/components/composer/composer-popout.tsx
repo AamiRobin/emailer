@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useState } from "react"
 
+import { getComposerKeyActions } from "@/components/composer/composer-key-actions"
+import { ErrorBoundary } from "@/components/error-boundary"
 import { Toaster } from "@/components/ui/sonner"
 import {
   composerPopoutDraftKey,
@@ -109,18 +111,25 @@ export function ComposerPopoutApp() {
     []
   )
 
-  // Rust close guard: keep the draft, then let the window die. The
-  // composer close comes first so the unmount autosave flush lands
-  // before destruction.
+  // Rust close guard: flush the draft cleanly before destroying the
+  // window instead of racing a hardcoded timeout.
   useEffect(() => {
     if (draftKey === null) return
     let unlisten: (() => void) | undefined
     let disposed = false
     void onPopoutCloseRequested(() => {
-      closeComposerKeepingDraft()
-      window.setTimeout(() => {
-        void forceClosePopout().catch(() => {})
-      }, 200)
+      const actions = getComposerKeyActions()
+      const flush = actions?.keepDraftAndClose
+        ? Promise.resolve(actions.keepDraftAndClose())
+        : Promise.resolve(closeComposerKeepingDraft())
+      void flush.then(() => {
+        // Only destroy the window if closing succeeded (saveNow() calls
+        // close(), flipping composerOpen false). On save failure the
+        // composer stays open with its error toast visible.
+        if (!useUiStore.getState().composerOpen) {
+          void forceClosePopout().catch(() => {})
+        }
+      })
     }).then((off) => {
       if (disposed) off()
       else unlisten = off
@@ -131,14 +140,11 @@ export function ComposerPopoutApp() {
     }
   }, [draftKey])
 
-  // The composer closed itself (the X button's saveNow + close): the
-  // window's whole purpose is gone — close it, keeping the draft.
+  // The composer closed itself (the X button already awaited saveNow()
+  // before flipping composerOpen false): close the window immediately.
   useEffect(() => {
     if (booted && !composerOpen) {
-      const timer = window.setTimeout(() => {
-        void forceClosePopout().catch(() => {})
-      }, 200)
-      return () => window.clearTimeout(timer)
+      void forceClosePopout().catch(() => {})
     }
   }, [booted, composerOpen])
 
@@ -153,7 +159,10 @@ export function ComposerPopoutApp() {
 
   if (bootError !== null) {
     return (
-      <div className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+      <div
+        role="alert"
+        className="ui-selectable flex h-screen items-center justify-center bg-background p-4 text-center text-sm text-destructive"
+      >
         {bootError}
       </div>
     )
@@ -161,7 +170,10 @@ export function ComposerPopoutApp() {
 
   if (!booted) {
     return (
-      <div className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+      <div
+        role="status"
+        className="flex h-screen items-center justify-center bg-background text-sm text-muted-foreground"
+      >
         Loading…
       </div>
     )
@@ -174,9 +186,11 @@ export function ComposerPopoutApp() {
           data-testid="composer-overlay"
           className="fixed inset-0 z-40 bg-background"
         >
-          <Suspense fallback={null}>
-            <Composer />
-          </Suspense>
+          <ErrorBoundary label="the composer">
+            <Suspense fallback={null}>
+              <Composer />
+            </Suspense>
+          </ErrorBoundary>
         </div>
       )}
       <Toaster position="bottom-right" />

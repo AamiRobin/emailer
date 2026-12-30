@@ -758,7 +758,10 @@ async function storeMessages(
       if (created) {
         const event = ingestionEventFromInput(
           input,
-          labelNamesFor(message, nameByLabelKey)
+          labelNamesFor(message, nameByLabelKey),
+          (message.labelIds ?? [])
+            .map((key) => GMAIL_SPECIAL_USES[key])
+            .filter((role): role is string => role !== undefined)
         )
         // Bulk-tab signal (task 13.1, D7): no List-Id/Precedence reaches
         // this surface, so the raw gmail tab labels stand in — any
@@ -886,6 +889,17 @@ function providerKey(message: NormalizedMessage): string {
   return message.gmailId ?? String(message.uid)
 }
 
+/** Gmail's built-in label ids resolve to RFC 6154 special-use roles for
+ * the in: rule criterion; user labels and state labels stay unmapped. */
+const GMAIL_SPECIAL_USES: Record<string, string> = {
+  INBOX: "inbox",
+  SENT: "sent",
+  DRAFT: "drafts",
+  SPAM: "spam",
+  TRASH: "trash",
+  STARRED: "starred",
+}
+
 /**
  * The message's label NAMES for rule/notification matching (task 8.1
  * notification rules, task 11 rule criteria): raw label keys resolved
@@ -976,6 +990,7 @@ function toMessageInput(
     // ingestion (TS-side for Gmail, see email/auth-results.ts), stored
     // for the auth badge.
     authResults: message.authResults,
+    importance: message.importance,
     // flagsForLabelIds: read is the ABSENCE of the UNREAD label.
     isRead: message.flags.includes("\\Seen"),
     isFlagged: message.flags.includes("\\Flagged"),
@@ -999,6 +1014,9 @@ function buildStoredHeaders(message: NormalizedMessage): string | undefined {
   }
   if (message.listUnsubscribePost !== undefined) {
     headers["list-unsubscribe-post"] = message.listUnsubscribePost
+  }
+  if (message.readReceiptTo !== undefined) {
+    headers["disposition-notification-to"] = message.readReceiptTo
   }
   return Object.keys(headers).length > 0 ? JSON.stringify(headers) : undefined
 }

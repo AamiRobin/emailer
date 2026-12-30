@@ -14,8 +14,10 @@ import {
   List,
   ListOrdered,
   Lock,
+  MailCheck,
   Redo2,
   Sparkles,
+  SpellCheck,
   Strikethrough,
   TextQuote,
   Underline as UnderlineIcon,
@@ -97,6 +99,12 @@ interface ComposerToolbarProps {
   pgpEncrypt: boolean
   onTogglePgpSign: () => void
   onTogglePgpEncrypt: () => void
+  /** Per-message read-receipt request (RFC 8098) and its store flip. */
+  requestReadReceipt: boolean
+  onToggleRequestReadReceipt: () => void
+  /** Native browser spellcheck toggle (persisted as a preference). */
+  spellCheck: boolean
+  onToggleSpellCheck: () => void
   /** AI configured AND the composeTransform surface enabled (task 4.6). */
   aiTransformAvailable: boolean
   /** A transform is pending (running/ready/errored) — one at a time. */
@@ -129,12 +137,14 @@ function ToolbarToggle({
   label,
   pressed,
   disabled,
+  subtleActive = false,
   onToggle,
   children,
 }: {
   label: string
   pressed: boolean
   disabled: boolean
+  subtleActive?: boolean
   onToggle: () => void
   children: ReactNode
 }) {
@@ -147,6 +157,11 @@ function ToolbarToggle({
             aria-label={label}
             pressed={pressed}
             disabled={disabled}
+            className={
+              subtleActive
+                ? "relative text-muted-foreground hover:text-foreground aria-pressed:bg-transparent aria-pressed:text-foreground aria-pressed:after:absolute aria-pressed:after:bottom-1 aria-pressed:after:left-1/2 aria-pressed:after:h-0.5 aria-pressed:after:w-2 aria-pressed:after:-translate-x-1/2 aria-pressed:after:rounded-full aria-pressed:after:bg-primary/70"
+                : undefined
+            }
             onPressedChange={onToggle}
           >
             {children}
@@ -238,6 +253,10 @@ export function ComposerToolbar({
   pgpEncrypt,
   onTogglePgpSign,
   onTogglePgpEncrypt,
+  requestReadReceipt,
+  onToggleRequestReadReceipt,
+  spellCheck,
+  onToggleSpellCheck,
   aiTransformAvailable,
   composeTransformPending,
   onComposeTransform,
@@ -302,7 +321,7 @@ export function ComposerToolbar({
     <div
       role="toolbar"
       aria-label="Formatting"
-      className="flex flex-wrap items-center gap-0.5 px-3 py-1.5"
+      className="flex flex-wrap items-center gap-0.5 px-2.5 py-1.5"
     >
       {/* Batch C3: editor history — StarterKit's undo-redo, gated by
           availability (nothing to undo/redo keeps the button dead). */}
@@ -323,7 +342,7 @@ export function ComposerToolbar({
         <Redo2 />
       </ToolbarToggle>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       <ToolbarToggle
         label="Bold"
@@ -368,7 +387,7 @@ export function ComposerToolbar({
         <Code />
       </ToolbarToggle>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       <ToolbarToggle
         label="Bullet list"
@@ -397,7 +416,7 @@ export function ComposerToolbar({
         <TextQuote />
       </ToolbarToggle>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       <Popover open={linkOpen} onOpenChange={handleLinkOpenChange}>
         <PopoverTrigger
@@ -440,7 +459,7 @@ export function ComposerToolbar({
         </PopoverContent>
       </Popover>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       <ToolbarToggle
         label="Align left"
@@ -467,7 +486,7 @@ export function ComposerToolbar({
         <AlignRight />
       </ToolbarToggle>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       {/* Batch C2: inline image — the system picker; insertion and the
           2 MB cap routing live in the composer (inline-image.ts). */}
@@ -478,7 +497,6 @@ export function ComposerToolbar({
               variant="ghost"
               size="sm"
               aria-label="Insert image"
-              title="Insert image"
               disabled={disabled}
               onClick={onInsertImage}
             >
@@ -489,7 +507,7 @@ export function ComposerToolbar({
         <TooltipContent side="bottom">Insert image</TooltipContent>
       </Tooltip>
 
-      <Separator orientation="vertical" className="mx-1 h-5" />
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       {/* Task 18.5: per-message PGP intent. Editor-independent — the
           toggles write composer-store, the send flow applies them. */}
@@ -509,6 +527,27 @@ export function ComposerToolbar({
       >
         <Lock />
       </ToolbarToggle>
+      {/* RFC 8098 read receipt request: adds Disposition-Notification-To
+          to the outgoing message; editor-independent like the PGP toggles. */}
+      <ToolbarToggle
+        label="Request read receipt"
+        pressed={requestReadReceipt}
+        disabled={false}
+        onToggle={onToggleRequestReadReceipt}
+      >
+        <MailCheck />
+      </ToolbarToggle>
+      <ToolbarToggle
+        label="Check spelling"
+        pressed={spellCheck}
+        disabled={false}
+        subtleActive
+        onToggle={onToggleSpellCheck}
+      >
+        <SpellCheck />
+      </ToolbarToggle>
+
+      <Separator orientation="vertical" className="mx-0.5 h-4 data-vertical:self-center dark:bg-foreground/20" />
 
       {/* Task 6.2: at-cursor snippet insertion. */}
       <SnippetPicker editor={editor} snippets={snippets} disabled={disabled} />

@@ -30,6 +30,7 @@ vi.mock("@/services/email-actions/thread-actions", () => ({
   trashThread: vi.fn(async () => {}),
   setThreadRead: vi.fn(async () => {}),
   setThreadStarred: vi.fn(async () => {}),
+  bulkApply: vi.fn(async () => {}),
   // snooze.ts reuses this error (index.ts star-exports both modules) and
   // loads through the mock via the snooze-menu import chain.
   ThreadNotFoundError: class ThreadNotFoundError extends Error {},
@@ -58,6 +59,7 @@ vi.mock("@/components/email/reply-opener", () => ({
 
 import {
   archiveThread,
+  bulkApply,
   setThreadRead,
   setThreadStarred,
   trashThread,
@@ -217,6 +219,170 @@ describe("useKeyboardShortcuts — list navigation", () => {
     expect(useUiStore.getState().activeThread).toBe("t3")
     press("j")
     expect(useUiStore.getState().activeThread).toBe("t3")
+  })
+
+  it("Home/End jump to the first and last thread; empty list no-ops", () => {
+    const many = Array.from({ length: 15 }, (_, index) =>
+      threadRow(`t${index + 1}`)
+    )
+    seedThreads(many)
+    renderHarness()
+
+    press("End")
+    expect(useUiStore.getState().activeThread).toBe("t15")
+    press("Home")
+    expect(useUiStore.getState().activeThread).toBe("t1")
+
+    seedThreads([])
+    press("End")
+    expect(useUiStore.getState().activeThread).toBe("t1")
+  })
+
+  it("PageDown/PageUp move ten rows and clamp at the list bounds", () => {
+    const many = Array.from({ length: 15 }, (_, index) =>
+      threadRow(`t${index + 1}`)
+    )
+    seedThreads(many)
+    renderHarness()
+
+    press("PageDown")
+    expect(useUiStore.getState().activeThread).toBe("t1")
+    press("PageDown")
+    expect(useUiStore.getState().activeThread).toBe("t11")
+    press("PageDown")
+    expect(useUiStore.getState().activeThread).toBe("t15")
+    press("PageUp")
+    expect(useUiStore.getState().activeThread).toBe("t5")
+  })
+
+  it("Cmd/Ctrl+A selects all visible threads and respects the unread filter", () => {
+    const threads = [
+      threadRow("t1", { unread_count: 2 }),
+      threadRow("t2", { unread_count: 0 }),
+      threadRow("t3", { unread_count: 1 }),
+    ]
+    seedThreads(threads)
+    useThreadListStore.setState({ unreadOnly: true })
+    renderHarness()
+
+    press("a", { metaKey: true })
+    expect([...useThreadListStore.getState().selectedIds]).toEqual(["t1", "t3"])
+  })
+
+  it("Cmd/Ctrl+A in a text field keeps native select-all", () => {
+    useThreadListStore.setState({
+      selectedIds: new Set<string>(),
+      unreadOnly: false,
+    })
+    renderHarness()
+    const input = screen.getByTestId("search-input")
+    input.focus()
+    press("a", { metaKey: true }, input)
+    expect(useThreadListStore.getState().selectedIds.size).toBe(0)
+  })
+
+  it("Space checks and unchecks the cursor thread", () => {
+    useThreadListStore.setState({ unreadOnly: false })
+    useUiStore.getState().setActiveThread("t2")
+    renderHarness()
+
+    press(" ")
+    expect([...useThreadListStore.getState().selectedIds]).toEqual(["t2"])
+    press(" ")
+    expect(useThreadListStore.getState().selectedIds.size).toBe(0)
+  })
+
+  it("Shift+End extends the checked range from the anchor without moving the cursor", () => {
+    useThreadListStore.setState({
+      unreadOnly: false,
+      selectedIds: new Set<string>(),
+      selectionAnchor: null,
+    })
+    useUiStore.getState().setActiveThread("t1")
+    useThreadListStore.getState().setThreadSelectionAnchor("t1")
+    renderHarness()
+
+    press("End", { shiftKey: true })
+    expect([...useThreadListStore.getState().selectedIds]).toEqual([
+      "t1",
+      "t2",
+      "t3",
+    ])
+    expect(useUiStore.getState().activeThread).toBe("t1")
+  })
+
+  it("M/S act on the whole checked selection and clear it afterwards", async () => {
+    useThreadListStore.setState({
+      unreadOnly: false,
+      selectedIds: new Set<string>(["t1", "t2", "t3"]),
+    })
+    renderHarness()
+
+    press("m")
+    await waitFor(() => {
+      expect(bulkApply).toHaveBeenCalledWith(
+        expect.anything(),
+        "acc1",
+        ["t1", "t2", "t3"],
+        "read"
+      )
+    })
+    await waitFor(() => {
+      expect(useThreadListStore.getState().selectedIds.size).toBe(0)
+    })
+
+    vi.mocked(bulkApply).mockClear()
+    seedThreads([
+      threadRow("t1", { is_starred: 1 }),
+      threadRow("t2"),
+      threadRow("t3", { is_starred: 1 }),
+    ])
+    useThreadListStore.setState({
+      selectedIds: new Set<string>(["t1", "t3"]),
+      unreadOnly: false,
+    })
+    // All checked rows are already starred → s un-stars them.
+    press("s")
+    await waitFor(() => {
+      expect(bulkApply).toHaveBeenCalledWith(
+        expect.anything(),
+        "acc1",
+        ["t1", "t3"],
+        "unstar"
+      )
+    })
+  })
+
+  it("E archives checked rows grouped by owning account and clears the selection", async () => {
+    const mixed = [
+      threadRow("a1", { account_id: "acc-a", unread_count: 0 }),
+      threadRow("a2", { account_id: "acc-a", unread_count: 0 }),
+      threadRow("b1", { account_id: "acc-b", unread_count: 0 }),
+    ]
+    seedThreads(mixed)
+    useThreadListStore.setState({
+      selectedIds: new Set(["a1", "a2", "b1"]),
+      unreadOnly: false,
+    })
+    renderHarness()
+
+    press("e")
+    await waitFor(() => {
+      expect(bulkApply).toHaveBeenCalledWith(
+        expect.anything(),
+        "acc-a",
+        ["a1", "a2"],
+        "archive"
+      )
+      expect(archiveThread).toHaveBeenCalledWith(
+        expect.anything(),
+        "acc-b",
+        "b1"
+      )
+    })
+    await waitFor(() => {
+      expect(useThreadListStore.getState().selectedIds.size).toBe(0)
+    })
   })
 
   // Thread rows are role="button" and take focus on click, so a row click

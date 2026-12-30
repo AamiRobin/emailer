@@ -42,6 +42,13 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select"
 import { Separator } from "@/components/ui/separator"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAccountStore } from "@/stores/account-store"
@@ -111,9 +118,11 @@ import {
   getAttachmentGuardSuppressed,
   getEmptySubjectGuardSuppressed,
   getSendDelaySeconds,
+  getSpellcheckPreference,
   setAttachmentGuardSuppressedPreference,
   setComposerModePreference,
   setEmptySubjectGuardSuppressedPreference,
+  setSpellcheckPreference,
 } from "@/services/settings/preferences"
 import { scheduleComposerSend } from "@/components/layout/use-scheduled-sends"
 import { formatSnoozedUntil } from "@/components/layout/use-snoozed-threads"
@@ -285,7 +294,7 @@ import {
 /** Token utilities standing in for prose styles (no typography plugin):
  * list markers, paragraph rhythm and link styling inside the editor. */
 const EDITOR_CONTENT_CLASS =
-  "max-w-none [&_a]:text-primary [&_a]:underline [&_ol]:list-decimal [&_ol]:ps-6 [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p.is-empty:first-child]:before:pointer-events-none [&_p.is-empty:first-child]:before:float-left [&_p.is-empty:first-child]:before:h-0 [&_p.is-empty:first-child]:before:content-[attr(data-placeholder)] [&_p.is-empty:first-child]:before:text-muted-foreground [&_ul]:list-disc [&_ul]:ps-6"
+  "max-w-none [&_a]:text-primary [&_a]:underline [&_blockquote]:border-s-2 [&_blockquote]:border-border [&_blockquote]:ps-3 [&_blockquote]:text-muted-foreground [&_code]:rounded [&_code]:bg-muted [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-[0.9em] [&_img]:max-w-full [&_img]:rounded-md [&_ol]:list-decimal [&_ol]:ps-6 [&_p]:my-1.5 [&_p:first-child]:mt-0 [&_p.is-empty:first-child]:before:pointer-events-none [&_p.is-empty:first-child]:before:float-left [&_p.is-empty:first-child]:before:h-0 [&_p.is-empty:first-child]:before:content-[attr(data-placeholder)] [&_p.is-empty:first-child]:before:text-muted-foreground [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:bg-muted [&_pre]:p-3 [&_pre]:font-mono [&_pre]:text-xs [&_s]:line-through [&_ul]:list-disc [&_ul]:ps-6"
 
 /** Tooltip suffix showing a binding's default keys (" (Cmd/Ctrl+Enter)").
  * The shortcuts overlay renders the live effective table; tooltips stay a
@@ -333,6 +342,12 @@ function toFromAliasSelection(alias: AliasRow): {
     email: alias.email,
     ...(alias.display_name ? { name: alias.display_name } : {}),
   }
+}
+
+const IMPORTANCE_ITEMS: Record<string, string> = {
+  normal: "Normal",
+  high: "High",
+  low: "Low",
 }
 
 /** Visibility gate: everything expensive (the TipTap instance) mounts
@@ -396,8 +411,11 @@ function ComposerView() {
             })),
           }
         : {}),
-      ...(inReplyTo ? { inReplyTo } : {}),
+       ...(inReplyTo ? { inReplyTo } : {}),
       ...(threadId ? { threadId } : {}),
+      ...(state.importance !== "normal"
+        ? { importance: state.importance }
+        : {}),
     }
   }, [])
 
@@ -658,6 +676,14 @@ function ComposerView() {
   const pgpEncrypt = useComposerStore((state) => state.pgpEncrypt)
   const togglePgpSign = useComposerStore((state) => state.togglePgpSign)
   const togglePgpEncrypt = useComposerStore((state) => state.togglePgpEncrypt)
+  const requestReadReceipt = useComposerStore(
+    (state) => state.requestReadReceipt
+  )
+  const toggleRequestReadReceipt = useComposerStore(
+    (state) => state.toggleRequestReadReceipt
+  )
+  const importance = useComposerStore((state) => state.importance)
+  const setImportance = useComposerStore((state) => state.setImportance)
 
   /** The signing passphrase, per composer mount and memory-only: asked
    * once per session (the send-time dialog), reused by the Retry button,
@@ -765,6 +791,8 @@ function ComposerView() {
               fromAlias: snapshot.fromAlias,
               pgpSign: snapshot.pgpSign,
               pgpEncrypt: snapshot.pgpEncrypt,
+              requestReadReceipt: snapshot.requestReadReceipt,
+              importance: snapshot.importance,
               signatureSelection: snapshot.signatureSelection,
             },
           })
@@ -1013,15 +1041,20 @@ function ComposerView() {
 
   const discardDraft = () => {
     void (async () => {
-      // flush() (not saveNow) writes exactly the last observed snapshot,
-      // re-aligning the autosave baseline so the unmount flush that fires
-      // on reset() is a no-op and cannot re-insert the row deleted below.
-      await flush()
-      if (accountId && draftKey) {
-        await deleteDraftByKey(executor, accountId, draftKey)
+      try {
+        // flush() (not saveNow) writes exactly the last observed snapshot,
+        // re-aligning the autosave baseline so the unmount flush that fires
+        // on reset() is a no-op and cannot re-insert the row deleted below.
+        await flush()
+        if (accountId && draftKey) {
+          await deleteDraftByKey(executor, accountId, draftKey)
+        }
+        reset()
+        refreshMailboxCaches()
+      } catch (error) {
+        console.warn("[composer] discard draft failed", error)
+        toast.error("Could not discard the draft. Please try again.")
       }
-      reset()
-      refreshMailboxCaches()
     })()
   }
 
@@ -1046,8 +1079,20 @@ function ComposerView() {
    * close() then drops only the open flag — deliberately keeping every
    * field, unlike reset().
    */
-  const handleCloseKeepDraft = () => {
-    void saveNow().finally(() => close())
+  const closingPromiseRef = useRef<Promise<void> | null>(null)
+  const handleCloseKeepDraft = (): Promise<void> => {
+    if (closingPromiseRef.current) return closingPromiseRef.current
+    const promise = saveNow()
+      .then(() => close())
+      .catch((error: unknown) => {
+        console.warn("[composer] save draft on close failed", error)
+        toast.error("Could not save draft before closing.")
+      })
+      .finally(() => {
+        closingPromiseRef.current = null
+      })
+    closingPromiseRef.current = promise
+    return promise
   }
 
   /** Minimize to the shell's tray chip (the Esc binding): the overlay
@@ -1116,6 +1161,7 @@ function ComposerView() {
         close()
       } catch (error) {
         console.warn("[composer] pop-out failed", error)
+        toast.error("Could not pop out the composer")
       } finally {
         setPoppingOut(false)
       }
@@ -1324,6 +1370,7 @@ function ComposerView() {
       attributes: {
         class: "min-h-40 outline-none",
         "aria-label": "Message body",
+        spellcheck: "true",
       },
       // Clipboard paste of image FILES (batch C2): ProseMirror would
       // otherwise insert them with no size gate — the composer's
@@ -1368,6 +1415,40 @@ function ComposerView() {
       toInputRef.current?.focus()
     }
   }, [mode])
+
+  // Native spellcheck (Settings-composer toggle; default ON). The editor
+  // mounts with spellcheck=true; the stored preference is applied once it
+  // resolves and toggling flips both the DOM attribute and the preference.
+  const [spellCheck, setSpellCheck] = useState(true)
+  const spellCheckTouchedRef = useRef(false)
+  useEffect(() => {
+    let cancelled = false
+    void Promise.resolve().then(async () => {
+      try {
+        const enabled = await getSpellcheckPreference(executor)
+        if (!cancelled && !spellCheckTouchedRef.current) {
+          setSpellCheck(enabled)
+        }
+      } catch (error) {
+        console.warn("[composer] failed to load spellcheck preference", error)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [executor])
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return
+    editor.view.dom.setAttribute("spellcheck", spellCheck ? "true" : "false")
+  }, [editor, spellCheck])
+  const toggleSpellCheck = () => {
+    spellCheckTouchedRef.current = true
+    const next = !spellCheck
+    setSpellCheck(next)
+    void setSpellcheckPreference(executor, next).catch((error: unknown) => {
+      console.warn("[composer] failed to persist spellcheck preference", error)
+    })
+  }
 
   /**
    * Signature selection write path (fix 3): swap the managed signature
@@ -1686,12 +1767,22 @@ function ComposerView() {
           data-composer-drag-handle
           className="flex cursor-grab select-none items-center justify-between px-4 pt-3 active:cursor-grabbing"
         >
-          <span className="text-sm font-medium text-muted-foreground">
-            {mode.kind === "reply"
-              ? "Reply"
-              : mode.kind === "forward"
-                ? "Forward"
-                : "New message"}
+          <span className="flex min-w-0 items-center gap-2 truncate text-sm font-medium text-muted-foreground">
+            <span className="shrink-0 text-foreground">
+              {mode.kind === "reply"
+                ? "Reply"
+                : mode.kind === "forward"
+                  ? "Forward"
+                  : "New message"}
+            </span>
+            {aliases.length === 0 && composerAccount ? (
+              <span
+                data-testid="composer-sending-account"
+                className="truncate text-xs font-normal text-muted-foreground"
+              >
+                {composerAccount.email}
+              </span>
+            ) : null}
           </span>
           <div className="flex items-center gap-0.5">
             {/* Size toggle (batch C2): collapse the full surface to the
@@ -1789,38 +1880,60 @@ function ComposerView() {
               >
                 From
               </Label>
-              <select
-                id="composer-from"
-                aria-label="From address"
-                value={fromAlias?.email ?? ""}
-                onChange={(event) => {
-                  const email = event.target.value
-                  if (email === "") {
+              <Select
+                items={{
+                  __primary__: composerAccount
+                    ? composerAccount.displayName
+                      ? `${composerAccount.displayName} <${composerAccount.email}>`
+                      : composerAccount.email
+                    : "Account address",
+                  ...Object.fromEntries(
+                    aliases.map((alias) => [
+                      alias.email,
+                      alias.display_name
+                        ? `${alias.display_name} <${alias.email}>`
+                        : alias.email,
+                    ])
+                  ),
+                }}
+                value={fromAlias?.email ?? "__primary__"}
+                onValueChange={(next) => {
+                  if (typeof next !== "string") return
+                  if (next === "__primary__") {
                     setFromAlias(null)
                     return
                   }
                   const alias = aliases.find(
-                    (candidate) => candidate.email === email
+                    (candidate) => candidate.email === next
                   )
                   setFromAlias(alias ? toFromAliasSelection(alias) : null)
                 }}
-                className="h-7 max-w-full rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
               >
-                <option value="">
-                  {composerAccount
-                    ? composerAccount.displayName
-                      ? `${composerAccount.displayName} <${composerAccount.email}>`
-                      : composerAccount.email
-                    : "Account address"}
-                </option>
-                {aliases.map((alias) => (
-                  <option key={alias.id} value={alias.email}>
-                    {alias.display_name
-                      ? `${alias.display_name} <${alias.email}>`
-                      : alias.email}
-                  </option>
-                ))}
-              </select>
+                <SelectTrigger
+                  id="composer-from"
+                  aria-label="From address"
+                  size="sm"
+                  className="h-7 max-w-full"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="__primary__">
+                    {composerAccount
+                      ? composerAccount.displayName
+                        ? `${composerAccount.displayName} <${composerAccount.email}>`
+                        : composerAccount.email
+                      : "Account address"}
+                  </SelectItem>
+                  {aliases.map((alias) => (
+                    <SelectItem key={alias.id} value={alias.email}>
+                      {alias.display_name
+                        ? `${alias.display_name} <${alias.email}>`
+                        : alias.email}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
           ) : null}
 
@@ -1908,7 +2021,7 @@ function ComposerView() {
               onChange={(event) => setSubject(event.target.value)}
               placeholder="Subject"
               autoComplete="off"
-              className="border-0 bg-transparent px-0 focus-visible:ring-0 dark:bg-transparent"
+              className="border-0 bg-transparent pl-2.5 pr-2 focus-visible:ring-0 dark:bg-transparent"
             />
           </div>
         </div>
@@ -1921,6 +2034,10 @@ function ComposerView() {
           pgpEncrypt={pgpEncrypt}
           onTogglePgpSign={togglePgpSign}
           onTogglePgpEncrypt={togglePgpEncrypt}
+          requestReadReceipt={requestReadReceipt}
+          onToggleRequestReadReceipt={toggleRequestReadReceipt}
+          spellCheck={spellCheck}
+          onToggleSpellCheck={toggleSpellCheck}
           aiTransformAvailable={aiTransformAvailable}
           composeTransformPending={pendingTransform !== null}
           onComposeTransform={runComposeTransform}
@@ -1999,26 +2116,70 @@ function ComposerView() {
         ) : null}
 
         <Separator />
-        <footer className="flex items-center gap-2 px-4 py-3">
+        <footer className="flex flex-wrap items-center gap-2 px-4 py-3">
           {/* Per-message signature (fix 3): "No signature" plus one
               option per account signature; hidden entirely when no
               account has one to offer. */}
           {signatureOptions.length > 0 ? (
-            <select
-              aria-label="Signature"
-              title="Signature"
-              value={signatureSelection ?? ""}
-              onChange={(event) => handleSignatureSelect(event.target.value)}
-              className="h-7 max-w-48 shrink-0 rounded-md border border-input bg-transparent px-2 text-sm outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            <Select
+              items={{
+                __none__: "No signature",
+                ...Object.fromEntries(
+                  signatureOptions.map((option) => [
+                    option.accountId,
+                    option.label,
+                  ])
+                ),
+              }}
+              value={signatureSelection ?? "__none__"}
+              onValueChange={(next) => {
+                if (typeof next !== "string") return
+                handleSignatureSelect(next === "__none__" ? "" : next)
+              }}
             >
-              <option value="">No signature</option>
-              {signatureOptions.map((option) => (
-                <option key={option.accountId} value={option.accountId}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                aria-label="Signature"
+                data-testid="composer-signature"
+                size="sm"
+                className="h-8 max-w-48 shrink-0"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="__none__">No signature</SelectItem>
+                {signatureOptions.map((option) => (
+                  <SelectItem key={option.accountId} value={option.accountId}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : null}
+          <Select
+            items={IMPORTANCE_ITEMS}
+            value={importance}
+            onValueChange={(next) => {
+              if (typeof next !== "string") return
+              if (next === "high" || next === "low") setImportance(next)
+              else if (next === "normal") setImportance("normal")
+            }}
+          >
+            <SelectTrigger
+              aria-label="Importance"
+              data-testid="composer-importance"
+              size="sm"
+              className="h-8 w-24 shrink-0"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(IMPORTANCE_ITEMS).map(([value, label]) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button
             variant="ghost"
             className="me-auto"
@@ -2027,7 +2188,11 @@ function ComposerView() {
             <Paperclip aria-hidden />
             Attach file
           </Button>
-          <Button variant="outline" onClick={handleDiscard}>
+          <Button
+            variant="ghost"
+            className="text-muted-foreground hover:text-destructive"
+            onClick={handleDiscard}
+          >
             Discard
           </Button>
           {/* Schedule send (task 10.1): the send-later picker beside Send;
@@ -2045,7 +2210,7 @@ function ComposerView() {
               disabled={!canSend || sending}
               onClick={() => startSendAttempt(false)}
               title={`Send${keysHint("send-message")}`}
-              className={sourceThreadId ? "rounded-e-none" : undefined}
+              className={`disabled:border-border/70 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100${sourceThreadId ? " rounded-e-none" : ""}`}
             >
               {sending ? "Sending…" : "Send"}
             </Button>
@@ -2058,7 +2223,7 @@ function ComposerView() {
                       aria-label="More send options"
                       title="More send options"
                       data-testid="send-options"
-                      className="rounded-s-none border-s border-s-border px-1.5"
+                      className="rounded-s-none border-s border-s-primary-foreground/30 px-1.5 disabled:border-border/70 disabled:border-s-border disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100"
                     >
                       <ChevronDown aria-hidden />
                     </Button>

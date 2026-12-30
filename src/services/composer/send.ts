@@ -732,6 +732,8 @@ export function buildSendEmailInput(
     if (mode.inReplyTo) input.inReplyTo = mode.inReplyTo
     if (mode.references) input.references = mode.references
   }
+  if (payload.requestReadReceipt) input.requestReadReceipt = true
+  if (payload.importance) input.importance = payload.importance
   return input
 }
 
@@ -825,6 +827,7 @@ export async function fileIntoSent(
     snippet: buildSnippet(text),
     bodyHtml: payload.htmlBody === "" ? undefined : payload.htmlBody,
     bodyText: text === "" ? undefined : text,
+    importance: payload.importance,
     isRead: true,
   })
 

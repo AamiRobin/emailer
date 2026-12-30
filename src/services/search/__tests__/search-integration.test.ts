@@ -9,6 +9,7 @@ import {
 } from "../index"
 import {
   recomputeThreadCaches,
+  setThreadFolder,
   setThreadLabels,
   setThreadStarred,
 } from "../../db/threads"
@@ -18,6 +19,7 @@ import {
   BASE_TIME,
   createAccount,
   createGmailLabel,
+  createImapFolderLabel,
   createMessage,
   createThread,
 } from "../../db/__tests__/fixtures"
@@ -1361,5 +1363,192 @@ describe("folded operators + relaxed ranking (tasks 2.2/2.3)", () => {
       // and the count pipeline (split tabs) agrees with the strict list
       expect(await countThreadsForQuery(executor, [accountId], query)).toBe(0)
     })
+  })
+})
+
+describe("parity round 4 search operators (real DB)", () => {
+  let executor: TestExecutor
+  let accountId: string
+
+  beforeEach(async () => {
+    executor = createTestExecutor()
+    accountId = await createAccount(executor, "imap")
+  })
+
+  afterEach(() => {
+    executor.close()
+  })
+
+  it("filename: matches attachment names and negates cleanly", async () => {
+    const threadId = await createThread(executor, accountId, {
+      subject: "Quarterly packet",
+    })
+    await createMessage(executor, {
+      threadId,
+      accountId,
+      date: at(100),
+      subject: "Quarterly packet",
+      hasAttachments: true,
+      attachments: [
+        { id: "att-1", filename: "Q3 Report.PDF", mimeType: "application/pdf" },
+        { id: "att-2", filename: "notes.txt", mimeType: "text/plain" },
+      ],
+    })
+    await recomputeThreadCaches(executor, threadId)
+
+    expect(
+      (await searchThreadsQuery(executor, accountId, "filename:report")).map(
+        (thread) => thread.id
+      )
+    ).toEqual([threadId])
+    expect(
+      await searchThreadsQuery(executor, accountId, "filename:invoice")
+    ).toEqual([])
+    expect(
+      await searchThreadsQuery(executor, accountId, "-filename:report")
+    ).toEqual([])
+  })
+
+  it("in: scopes by folder role and anywhere lifts the hidden-mail exclusion", async () => {
+    const inboxLabel = await createImapFolderLabel(
+      executor,
+      accountId,
+      "INBOX",
+      "inbox"
+    )
+    const sentLabel = await createImapFolderLabel(
+      executor,
+      accountId,
+      "Sent",
+      "sent"
+    )
+    const trashLabel = await createImapFolderLabel(
+      executor,
+      accountId,
+      "Trash",
+      "trash"
+    )
+    const seedInFolder = async (
+      subject: string,
+      labelId: string,
+      offset: number
+    ): Promise<string> => {
+      const threadId = await createThread(executor, accountId, { subject })
+      await createMessage(executor, {
+        threadId,
+        accountId,
+        date: at(offset),
+        subject,
+        bodyText: `${subject} body`,
+      })
+      await recomputeThreadCaches(executor, threadId)
+      await setThreadFolder(executor, threadId, labelId)
+      return threadId
+    }
+
+    const inboxThread = await seedInFolder("Inbox mail", inboxLabel, 100)
+    const sentThread = await seedInFolder("Sent mail", sentLabel, 200)
+    const trashedThread = await seedInFolder("Trash mail", trashLabel, 300)
+
+    const ids = async (query: string): Promise<string[]> =>
+      (await searchThreadsQuery(executor, accountId, query)).map((t) => t.id)
+
+    expect(await ids("in:inbox")).toEqual([inboxThread])
+    expect(await ids("in:sent")).toEqual([sentThread])
+    expect(await ids("in:trash")).toEqual([trashedThread])
+    expect(await ids("in:inbox in:sent")).toEqual([sentThread, inboxThread])
+    // Default search keeps trash hidden; anywhere includes it.
+    expect(await ids("mail")).toEqual([sentThread, inboxThread])
+    expect(await ids("in:anywhere mail")).toEqual([
+      trashedThread,
+      sentThread,
+      inboxThread,
+    ])
+    expect(await ids("in:anywhere -in:trash mail")).toEqual([
+      sentThread,
+      inboxThread,
+    ])
+  })
+
+  it("rfc822msgid: matches the stored Message-ID with or without brackets", async () => {
+    const threadId = await createThread(executor, accountId, {
+      subject: "Message id match",
+    })
+    const messageId = await createMessage(executor, {
+      threadId,
+      accountId,
+      date: at(100),
+      subject: "Message id match",
+    })
+    await executor.execute(
+      "UPDATE messages SET message_id_header = $1 WHERE id = $2",
+      ["<ABC@Example.com>", messageId]
+    )
+    await recomputeThreadCaches(executor, threadId)
+
+    expect(
+      (
+        await searchThreadsQuery(
+          executor,
+          accountId,
+          "rfc822msgid:abc@example.com"
+        )
+      ).map((t) => t.id)
+    ).toEqual([threadId])
+    expect(
+      await searchThreadsQuery(executor, accountId, "rfc822msgid:other@x.com")
+    ).toEqual([])
+  })
+
+  it("newer_than:/older_than: filter against the current clock", async () => {
+    const now = Math.floor(Date.now() / 1000)
+    const recentThread = await createThread(executor, accountId, {
+      subject: "Recent",
+    })
+    await createMessage(executor, {
+      threadId: recentThread,
+      accountId,
+      date: now - 2 * 86_400,
+      subject: "Recent",
+    })
+    await recomputeThreadCaches(executor, recentThread)
+
+    const oldThread = await createThread(executor, accountId, {
+      subject: "Old",
+    })
+    await createMessage(executor, {
+      threadId: oldThread,
+      accountId,
+      date: now - 40 * 86_400,
+      subject: "Old",
+    })
+    await recomputeThreadCaches(executor, oldThread)
+
+    const mixedThread = await createThread(executor, accountId, {
+      subject: "Mixed",
+    })
+    await createMessage(executor, {
+      threadId: mixedThread,
+      accountId,
+      date: now - 2 * 86_400,
+      subject: "Mixed recent",
+    })
+    await createMessage(executor, {
+      threadId: mixedThread,
+      accountId,
+      date: now - 70 * 86_400,
+      subject: "Mixed old",
+    })
+    await recomputeThreadCaches(executor, mixedThread)
+
+    const ids = async (query: string): Promise<string[]> =>
+      (await searchThreadsQuery(executor, accountId, query)).map((t) => t.id)
+    expect(new Set(await ids("newer_than:7d"))).toEqual(
+      new Set([recentThread, mixedThread])
+    )
+    expect(new Set(await ids("older_than:7d"))).toEqual(
+      new Set([oldThread, mixedThread])
+    )
+    expect(await ids("newer_than:7d older_than:60d")).toEqual([mixedThread])
   })
 })

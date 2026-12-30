@@ -4,7 +4,11 @@ import {
   categorizeIncomingMessages,
 } from "../categorization/ingestion"
 import { reconcileProvisionalSent } from "../composer/send"
-import { accountHistoryWindow, getAccount } from "../db/accounts"
+import {
+  accountHistoryWindow,
+  getAccount,
+  updateSyncState,
+} from "../db/accounts"
 import { findLabelByImapFolder, getLabel, insertLabel } from "../db/labels"
 import type { SpecialUse } from "../db/labels"
 import type { AttachmentInput, ContactRef, MessageInput } from "../db/messages"
@@ -258,6 +262,14 @@ export async function syncImapAccount(
     }
   }
 
+  // Persist the account-level last-sync timestamp (the gmail/microsoft
+  // engines do this too; the new per-account sync cadence reads it). Best
+  // effort? No — a failure here is a normal DB failure and the pass's
+  // caller handles it; keep it inside the pass so scheduling stays honest.
+  await updateSyncState(executor, accountId, {
+    lastSyncAt: Math.floor(Date.now() / 1000),
+  })
+
   onProgress({
     phase: "done",
     foldersDone,
@@ -441,6 +453,8 @@ async function syncFolder(
       // Additive-INBOX rule (the gmail model): only an inbox-role arrival
       // folder may re-file a reused thread into the inbox.
       arrivalIsInbox: folder.specialUse === "inbox",
+      // Rule-event context for the in: criterion.
+      specialUse: folder.specialUse,
     }
   )
 
@@ -636,7 +650,11 @@ export async function backfillImapHistory(
         fetched,
         0,
         account.email,
-        { countNew: false, arrivalIsInbox: folder.specialUse === "inbox" }
+        {
+          countNew: false,
+          arrivalIsInbox: folder.specialUse === "inbox",
+          specialUse: folder.specialUse,
+        }
       )
       summary.storedMessages += fetched.length
       summary.newMessages += outcome.newMessages
@@ -734,6 +752,8 @@ interface FolderGates {
   countNew: boolean
   /** The arrival folder carries the inbox special-use role. */
   arrivalIsInbox: boolean
+  /** RFC 6154 special-use role of the arrival folder (in: rule criterion). */
+  specialUse: string | null
 }
 
 async function storeFolderMessages(
@@ -863,7 +883,11 @@ async function storeFolderMessages(
     if (created) {
       // The folder label's row name IS the folder path
       // (ensureFolderLabels), so it doubles as the label name here.
-      const event = ingestionEventFromInput(input, [folderPath])
+      const event = ingestionEventFromInput(
+        input,
+        [folderPath],
+        gates.specialUse ? [gates.specialUse] : []
+      )
       // List signal (task 13.1, D7): the IMAP surface (Rust ImapMessage)
       // exposes no List-Id/Precedence headers, so the bracketed subject
       // prefix many lists carry stands in — a documented approximation
@@ -1104,6 +1128,7 @@ function toMessageInput(
     // Task 2.1 (design D10): compact SPF/DKIM/DMARC verdicts parsed at
     // ingestion (Rust-side for IMAP), stored for the auth badge.
     authResults: message.authResults,
+    importance: message.importance,
     isRead: message.flags.includes("\\Seen"),
     isFlagged: message.flags.includes("\\Flagged"),
     hasAttachments: message.attachments.length > 0,
@@ -1127,6 +1152,9 @@ function buildStoredHeaders(message: NormalizedMessage): string | undefined {
   }
   if (message.listUnsubscribePost !== undefined) {
     headers["list-unsubscribe-post"] = message.listUnsubscribePost
+  }
+  if (message.readReceiptTo !== undefined) {
+    headers["disposition-notification-to"] = message.readReceiptTo
   }
   return Object.keys(headers).length > 0 ? JSON.stringify(headers) : undefined
 }

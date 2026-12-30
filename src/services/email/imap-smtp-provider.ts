@@ -32,6 +32,7 @@ import {
 } from "./invoke"
 import { toEmailFolders } from "./folder-mapper"
 import { buildMimeMessage, hasInlineImages } from "./mime-builder"
+import { normalizeImportance } from "./importance"
 
 /**
  * EmailProvider implementation for IMAP/SMTP accounts (design D2/D4):
@@ -121,6 +122,8 @@ export function toNormalizedMessage(
     references?: string | null
     listUnsubscribe?: string | null
     listUnsubscribePost?: string | null
+    dispositionNotificationTo?: string | null
+    importance?: string | null
     authResults?: string | null
     subject?: string | null
     from: { name?: string | null; email?: string | null }[]
@@ -162,6 +165,8 @@ export function toNormalizedMessage(
     // header pair verbatim; buildStoredHeaders (imap-sync) persists it.
     listUnsubscribe: message.listUnsubscribe ?? undefined,
     listUnsubscribePost: message.listUnsubscribePost ?? undefined,
+    readReceiptTo: message.dispositionNotificationTo ?? undefined,
+    importance: normalizeImportance(message.importance),
     // Task 2.1 (D10): the Rust ImapMessage carries the compact
     // Authentication-Results verdicts already consolidated Rust-side;
     // upsertMessageByProviderId persists the auth_results column.
@@ -453,27 +458,28 @@ export function createImapSmtpProvider(
       // alias send below (D10): MAIL FROM is the authenticated account
       // address and RCPT TO the structured recipients the send flow
       // validated — never parsed back out of the raw headers.
-      if (input.pgpMime) {
+      const prebuilt = input.rawMime ?? input.pgpMime
+      if (prebuilt) {
         // Hoisted: the property narrowing does not survive into the
-        // call() closure below.
-        const pgpMime = input.pgpMime
+        // call() closure below. PGP/MIME (frozen at enqueue time) and
+        // raw prebuilt messages (read receipts / MDNs) transmit verbatim.
         await call(() =>
           smtpSendRawEmail(
             requireSmtpParams(),
-            pgpMime,
+            prebuilt,
             envelopeRecipients(input),
             input.from.email
           )
         )
         return { messageId: input.messageId ?? "" }
       }
-      // Inline body images (batch C2): they ride multipart/related, which
-      // the Rust MIME builder does not emit — build the complete message
-      // TS-side (the same builder Gmail/Graph use, with the data: srcs
-      // extracted into Content-ID'd parts) and transmit verbatim through
-      // the raw command. The envelope is identical to the structured path
-      // below (D10: the alias rides in the header, never the MAIL FROM).
-      if (hasInlineImages(input.htmlBody)) {
+      // Inline body images (batch C2) and read-receipt requests (RFC 8098)
+      // need headers/parts the Rust MIME builder does not emit — build the
+      // complete message TS-side (the same builder Gmail/Graph use) and
+      // transmit verbatim through the raw command. The envelope is
+      // identical to the structured path below (D10: the alias rides in
+      // the header, never the MAIL FROM).
+      if (input.requestReadReceipt || hasInlineImages(input.htmlBody)) {
         const raw = buildMimeMessage(input).mime
         await call(() =>
           smtpSendRawEmail(

@@ -33,7 +33,7 @@ created exactly `src/components/ui/scroll-area.tsx` and touched nothing else.
   be safe.
 - Feature-specific composites (thread row, account switcher, mail display,
   composer toolbar, …) live in their feature directory:
-  `src/components/{layout,email,composer,search,settings,accounts,labels}`.
+  `src/components/{accounts,assistant,attachments,calendar,composer,contacts,email,help,labels,layout,popout,print,providers,rules,search,settings}`.
 - Composites compose primitives and prefer thin wrappers (pass-through props +
   a `cn(...)` class override) over overriding or forking primitive internals.
 
@@ -57,6 +57,9 @@ Custom CSS is allowed only in three places:
    desktop scroll shell, `color-scheme` sync).
 3. Styles inside the sandboxed email iframe — email HTML is third-party and
    style-isolated by design, so ordinary CSS is fine there.
+4. Data-derived color values (user label colors, per-account hue dots,
+   profile markers, provider brand marks) may be passed via inline `style`
+   since their values come from user/external data rather than UI chrome.
 
 ## 4. Accent variants and base theme swaps
 

@@ -50,7 +50,10 @@ import type { CalendarEvent } from "@/services/calendar/events"
  * cells (the Google-month convention) since it has no hourly grid.
  */
 
-export type CalendarViewUnit = "month" | "week" | "day"
+export type CalendarViewUnit = "month" | "week" | "day" | "agenda"
+
+/** Days covered by the agenda (upcoming) view. */
+export const AGENDA_DAYS = 30
 
 /** Deterministic hue (0-359) for one calendar (source + calendar id). */
 export function calendarHue(calendarKey: string): number {
@@ -111,6 +114,14 @@ export function gridRangeFor(
   focus: Date,
   unit: CalendarViewUnit
 ): GridRange {
+  if (unit === "agenda") {
+    const start = startOfDay(focus)
+    const days: Date[] = []
+    for (let index = 0; index < AGENDA_DAYS; index += 1) {
+      days.push(addDays(start, index))
+    }
+    return { start, end: addDays(start, AGENDA_DAYS), days }
+  }
   if (unit === "day") {
     const start = startOfDay(focus)
     return { start, end: addDays(start, 1), days: [start] }
@@ -135,6 +146,7 @@ export function shiftFocus(
 ): Date {
   if (unit === "month") return delta === 1 ? addMonths(focus, 1) : subMonths(focus, 1)
   if (unit === "week") return delta === 1 ? addWeeks(focus, 1) : subWeeks(focus, 1)
+  if (unit === "agenda") return addDays(focus, delta * AGENDA_DAYS)
   return addDays(focus, delta)
 }
 
@@ -142,6 +154,11 @@ export function shiftFocus(
 export function periodLabel(focus: Date, unit: CalendarViewUnit): string {
   if (unit === "month") return format(focus, "MMMM yyyy")
   if (unit === "day") return format(focus, "EEEE, MMMM d, yyyy")
+  if (unit === "agenda") {
+    const start = startOfDay(focus)
+    const end = addDays(start, AGENDA_DAYS - 1)
+    return `${format(start, "MMM d")} – ${format(end, "MMM d, yyyy")}`
+  }
   // Week: "Sep 7 – 13, 2026" via the exclusive end's last covered day.
   const start = startOfWeek(focus)
   return `${format(start, "MMM d")} – ${format(subDays(addDays(start, 7), 1), "MMM d, yyyy")}`

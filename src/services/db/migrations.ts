@@ -1566,4 +1566,67 @@ export const MIGRATIONS: Migration[] = [
       `,
     ],
   },
+  {
+    // v22 (parity round 4): per-account sync cadence + IMAP instant updates.
+    //
+    // sync_interval_minutes: how often the scheduled background pass checks
+    // this account — 0 = only when the user asks, positive = minutes
+    // (1, 5, 15, 30, 60 enforced by the service layer). The scheduler tick
+    // still runs every 60s to drain due jobs and checks due-ness per row.
+    //
+    // instant_updates: 1 = keep an IMAP IDLE watcher connected so new mail
+    // triggers a sync as soon as the server announces it (IMAP accounts
+    // only; ignored by other providers). Additive ALTERs — no table rebuild,
+    // existing rows default to the historical every-minute behavior and
+    // IDLE on.
+    version: 22,
+    description: "Per-account sync interval and IMAP instant updates",
+    statements: [
+      "ALTER TABLE accounts ADD COLUMN instant_updates INTEGER NOT NULL DEFAULT 1",
+      "ALTER TABLE accounts ADD COLUMN sync_interval_minutes INTEGER NOT NULL DEFAULT 1",
+    ],
+  },
+  {
+    // v23 (parity round 4): local read-receipt decisions. One row per
+    // message once the user sends or declines an RFC 8098 receipt, so the
+    // reading banner never re-asks after a decision and a restart keeps
+    // it. The row cascades away with the message/account.
+    version: 23,
+    description: "Local read-receipt decision storage",
+    statements: [
+      `
+        CREATE TABLE IF NOT EXISTS read_receipt_decisions (
+          message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          decision TEXT NOT NULL CHECK (decision IN ('sent', 'declined')),
+          decided_at INTEGER NOT NULL
+        )
+      `,
+    ],
+  },
+  {
+    // v24 (parity round 4): per-account automatic Cc/Bcc defaults. JSON
+    // arrays of {name?, email} (nullable; absent/empty = none). Applied
+    // by the composer when a new/reply/forward draft opens, visible and
+    // removable before sending; draft resumes keep what they saved.
+    version: 24,
+    description: "Per-account automatic Cc/Bcc recipient defaults",
+    statements: [
+      "ALTER TABLE accounts ADD COLUMN auto_cc_json TEXT",
+      "ALTER TABLE accounts ADD COLUMN auto_bcc_json TEXT",
+    ],
+  },
+  {
+    // v25 (parity round 4): message importance. messages.importance stores
+    // 'high' or 'low' (null = normal/unspecified) parsed from the
+    // Importance / X-Priority headers at ingestion; the thread cache keeps
+    // has_high_importance for the list's red mark; local_drafts keeps the
+    // composer's choice across draft resume.
+    version: 25,
+    description: "Message importance headers, thread high-importance flag, draft importance",
+    statements: [
+      "ALTER TABLE messages ADD COLUMN importance TEXT",
+      "ALTER TABLE threads ADD COLUMN has_high_importance INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE local_drafts ADD COLUMN importance TEXT",
+    ],
+  },
 ]

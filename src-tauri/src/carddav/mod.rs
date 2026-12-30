@@ -386,7 +386,7 @@ pub async fn carddav_sync_book(
         let parsed = validate_server_url(&server_url)?;
         let credentials = credentials(&username, &app_password)?;
         let book_parsed = validate_server_url(&book_url)?;
-        if book_parsed.host != parsed.host
+        if !book_parsed.host.eq_ignore_ascii_case(&parsed.host)
             || book_parsed.port != parsed.port
             || book_parsed.https != parsed.https
         {
@@ -441,6 +441,7 @@ pub async fn carddav_sync_book(
 ///   the spec's last-write-wins: immediate GET for a fresh ETag, re-PUT
 ///   of the local version.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn carddav_put_card(
     server_url: String,
     username: String,
@@ -458,7 +459,7 @@ pub async fn carddav_put_card(
         let parsed = validate_server_url(&server_url)?;
         let credentials = credentials(&username, &app_password)?;
         let book_parsed = validate_server_url(&book_url)?;
-        if book_parsed.host != parsed.host
+        if !book_parsed.host.eq_ignore_ascii_case(&parsed.host)
             || book_parsed.port != parsed.port
             || book_parsed.https != parsed.https
         {
@@ -515,7 +516,7 @@ pub async fn carddav_delete_card(
         let parsed = validate_server_url(&server_url)?;
         let credentials = credentials(&username, &app_password)?;
         let href_parsed = validate_server_url(&href)?;
-        if href_parsed.host != parsed.host
+        if !href_parsed.host.eq_ignore_ascii_case(&parsed.host)
             || href_parsed.port != parsed.port
             || href_parsed.https != parsed.https
         {

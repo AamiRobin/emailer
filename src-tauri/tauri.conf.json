@@ -39,12 +39,15 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "script-src": "'self' 'sha256-ka5fJDC6WqCeQtMKBl4z4MfkyFZlddmyWHvmhJNseFk=' 'sha256-Z3Du8nrfS1AJZuAiBe6/aDaV04rs2gNm+ZcmXD51VfY='",
+        "script-src": "'self' 'sha256-ka5fJDC6WqCeQtMKBl4z4MfkyFZlddmyWHvmhJNseFk=' 'sha256-MQuIQVofoRNSV9g4YZJyJv3LeIse16t7aFM2KC/wZXc=' 'sha256-Fl4ib2y6TcewO1xVQdL7hbcmJNqftymxezrTgrQ6swE=' 'sha256-hdZBz+28Evlo1ptIyxF8oubYAAMIg4TlwGCuTi8DQps='",
         "style-src": "'self' 'unsafe-inline'",
         "img-src": "'self' data: blob: https:",
         "font-src": "'self' data:",
         "connect-src": "'self' ipc: http://ipc.localhost https://accounts.google.com https://oauth2.googleapis.com https://gmail.googleapis.com https://www.googleapis.com https://login.microsoftonline.com https://graph.microsoft.com https://www.virustotal.com",
-        "frame-src": "'self'"
+        "frame-src": "'self'",
+        "object-src": "'none'",
+        "base-uri": "'none'",
+        "form-action": "'none'"
       }
     }
   },

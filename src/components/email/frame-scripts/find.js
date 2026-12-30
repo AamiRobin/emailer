@@ -1,57 +1,24 @@
-import {
-  EMAILER_FIND_ACTIVE_ATTR,
-  EMAILER_FIND_COMMAND_TYPE,
-  EMAILER_FIND_ESCAPE_TYPE,
-  EMAILER_FIND_MARK_ATTR,
-  EMAILER_FIND_OPEN_TYPE,
-  EMAILER_FIND_STATE_TYPE,
-  MAX_FIND_MATCHES,
-} from "./find-session"
-
-/**
- * The frame-side find controller (task 1.1, design D5) — the code that
- * runs INSIDE the sandboxed email frame. safe-email-frame.tsx serializes
- * it into the frame document with Function.prototype.toString, so it MUST
- * stay self-contained: no references beyond its own scope and its `params`
- * argument (a bundled identifier would be renamed out from under the
- * serialized string in production builds). Tests call the function
- * directly against a nested jsdom frame — the exact code the frame runs.
- *
- * Protocol (see find-session.ts for the shell side):
- * - command { seq, action: "search", term } → wrap every case-insensitive
- *   occurrence in <mark> elements (capped; script/style/textarea/marked
- *   subtrees are skipped, the controller's own script included) and report
- *   the count. Frames never self-activate on search.
- * - command { seq, action: "activate", index } → style the index-th mark
- *   as active and scroll it into view (-1 clears the active styling).
- * - command { seq, action: "clear" } → unwrap every mark, restoring the
- *   exact original text nodes (normalized).
- * - Ctrl/Cmd+F and Escape inside the frame are forwarded to the shell —
- *   keydowns in a cross-origin frame never reach the shell's listener.
- */
-export function emailFindController(params: {
-  commandType: string
-  stateType: string
-  openType: string
-  escapeType: string
-  markAttr: string
-  activeAttr: string
-  maxMatches: number
-}): void {
+(function () {
+  var params = {
+    commandType: "emailer-find-command",
+    stateType: "emailer-find-state",
+    openType: "emailer-find-open-request",
+    escapeType: "emailer-find-escape-request",
+    markAttr: "data-emailer-find",
+    activeAttr: "data-emailer-find-active",
+    maxMatches: 2000,
+  }
   let seqSeen = -1
   let activeIndex = -1
-  let marks: HTMLElement[] = []
+  let marks = []
 
   window.addEventListener("message", function (event) {
-    // Only the shell may command this frame — the direct parent's identity
-    // mirrors the shell-side `event.source === contentWindow` discipline
-    // against a hostile window spoofing the payload.
     if (event.source !== window.parent) return
     const data = event.data
     if (typeof data !== "object" || data === null) return
     if (data.type !== params.commandType) return
     if (typeof data.seq !== "number" || !isFinite(data.seq)) return
-    if (data.seq < seqSeen) return // stale search round
+    if (data.seq < seqSeen) return
     seqSeen = data.seq
     if (data.action === "search") {
       clearMarks()
@@ -80,34 +47,29 @@ export function emailFindController(params: {
       post({ type: params.openType })
       return
     }
-    // Forwarded unconditionally: cross-origin frames don't propagate
-    // keydowns, so a conditioned forward would swallow Escape while the
-    // bar shows "0 matches" (the shell's Esc path is idempotent).
     if (event.key === "Escape") {
       post({ type: params.escapeType })
     }
   })
 
-  function post(message: unknown): void {
+  function post(message) {
     if (window.parent !== window) {
       window.parent.postMessage(message, "*")
     }
   }
 
-  function report(count: number, active: number): void {
+  function report(count, active) {
     post({ type: params.stateType, seq: seqSeen, count: count, active: active })
   }
 
-  /** Wrap every occurrence in document order. Text nodes are collected
-   * first — wrapping replaces nodes, which would confuse a live walker. */
-  function highlight(term: string): number {
+  function highlight(term) {
     const lowerTerm = term.toLowerCase()
     if (lowerTerm === "" || !document.body) return 0
     const walker = document.createTreeWalker(
       document.body,
       NodeFilter.SHOW_TEXT,
       {
-        acceptNode: function (node: Node) {
+        acceptNode: function (node) {
           const value = node.nodeValue
           if (!value || value.toLowerCase().indexOf(lowerTerm) === -1) {
             return NodeFilter.FILTER_REJECT
@@ -130,9 +92,9 @@ export function emailFindController(params: {
         },
       }
     )
-    const nodes: Text[] = []
+    const nodes = []
     while (walker.nextNode()) {
-      nodes.push(walker.currentNode as Text)
+      nodes.push(walker.currentNode)
       if (nodes.length >= params.maxMatches) break
     }
     for (let i = 0; i < nodes.length; i++) {
@@ -142,8 +104,8 @@ export function emailFindController(params: {
     return marks.length
   }
 
-  function highlightTextNode(node: Text, lowerTerm: string): void {
-    const text = node.nodeValue ?? ""
+  function highlightTextNode(node, lowerTerm) {
+    const text = node.nodeValue || ""
     const lower = text.toLowerCase()
     const fragment = document.createDocumentFragment()
     let pos = 0
@@ -171,9 +133,7 @@ export function emailFindController(params: {
     }
   }
 
-  /** Unwrap every mark: the text nodes go back verbatim, then normalize()
-   * merges the neighbors back into the original nodes. */
-  function clearMarks(): void {
+  function clearMarks() {
     for (let i = marks.length - 1; i >= 0; i--) {
       const mark = marks[i]
       const parent = mark.parentNode
@@ -187,7 +147,7 @@ export function emailFindController(params: {
     marks = []
   }
 
-  function setActive(index: number): void {
+  function setActive(index) {
     if (activeIndex >= 0 && activeIndex < marks.length) {
       const previous = marks[activeIndex]
       if (previous) previous.removeAttribute(params.activeAttr)
@@ -202,17 +162,4 @@ export function emailFindController(params: {
       mark.scrollIntoView({ block: "center" })
     }
   }
-}
-
-/** Parameters passed to the controller serialized into the frame document. */
-export function findControllerParams(): Record<string, string | number> {
-  return {
-    commandType: EMAILER_FIND_COMMAND_TYPE,
-    stateType: EMAILER_FIND_STATE_TYPE,
-    openType: EMAILER_FIND_OPEN_TYPE,
-    escapeType: EMAILER_FIND_ESCAPE_TYPE,
-    markAttr: EMAILER_FIND_MARK_ATTR,
-    activeAttr: EMAILER_FIND_ACTIVE_ATTR,
-    maxMatches: MAX_FIND_MATCHES,
-  }
-}
+})()

@@ -33,6 +33,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
+use tauri::{AppHandle, Manager, Runtime};
+use tauri_plugin_fs::FsExt;
 use whisper_rs::{
     get_lang_str, FullParams, SamplingStrategy, WhisperContext,
     WhisperContextParameters,
@@ -120,10 +122,36 @@ struct WavAudio {
     samples: Vec<f32>,
 }
 
+const MAX_WAV_BYTES: u64 = 200 * 1024 * 1024;
+
 fn read_wav_f32_mono(path: &Path) -> Result<WavAudio, VoiceError> {
-    let bytes = std::fs::read(path).map_err(|error| {
-        VoiceError::io(format!("read {}: {error}", path.display()))
+    use std::io::Read;
+
+    let sym_meta = std::fs::symlink_metadata(path).map_err(|error| {
+        VoiceError::io(format!("stat {}: {error}", path.display()))
     })?;
+    if !sym_meta.is_file() {
+        return Err(VoiceError::io("recording path is not a regular file".into()));
+    }
+    let file = std::fs::File::open(path).map_err(|error| {
+        VoiceError::io(format!("open {}: {error}", path.display()))
+    })?;
+    let meta = file.metadata().map_err(|error| {
+        VoiceError::io(format!("stat {}: {error}", path.display()))
+    })?;
+    if !meta.is_file() {
+        return Err(VoiceError::io("recording path is not a regular file".into()));
+    }
+    if meta.len() > MAX_WAV_BYTES {
+        return Err(VoiceError::io("recording exceeds maximum allowed size".into()));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_WAV_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| VoiceError::io(format!("read {}: {error}", path.display())))?;
+    if bytes.len() as u64 > MAX_WAV_BYTES {
+        return Err(VoiceError::io("recording exceeds maximum allowed size".into()));
+    }
 
     const HEADER: usize = 12; // "RIFF" + size + "WAVE"
     if bytes.len() < HEADER || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
@@ -208,9 +236,10 @@ fn read_wav_f32_mono(path: &Path) -> Result<WavAudio, VoiceError> {
             data.len()
         )));
     }
-    let samples = data
-        .chunks_exact(4)
-        .map(|chunk| f32::from_le_bytes(chunk.try_into().expect("4 bytes")))
+    let (samples_chunks, _) = data.as_chunks::<4>();
+    let samples = samples_chunks
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
         .collect();
     Ok(WavAudio { samples })
 }
@@ -234,7 +263,7 @@ impl TranscriptionEngine {
     /// kind so a bad download surfaces distinctly from an absent one.
     fn load(model_dir: &Path) -> Result<Self, VoiceError> {
         let model_path = model_dir.join(MODEL_FILENAME);
-        if !model_path.is_file() {
+        if !std::fs::symlink_metadata(&model_path).is_ok_and(|meta| meta.is_file()) {
             return Err(VoiceError::model_missing(format!(
                 "model file {} is not present — download the model first",
                 model_path.display()
@@ -351,7 +380,8 @@ fn engine_for(model_dir: &Path) -> Result<Arc<TranscriptionEngine>, VoiceError> 
 /// loads (cache hit = no cost), then inference runs. Both the load and
 /// the inference are blocking work off the async runtime's IO threads.
 #[tauri::command]
-pub async fn transcribe(
+pub async fn transcribe<R: Runtime>(
+    app: AppHandle<R>,
     model_dir: String,
     path: String,
     language_hint: String,
@@ -366,10 +396,46 @@ pub async fn transcribe(
             "path must name the recorded WAV file".into(),
         ));
     }
+    let canon_model = std::fs::canonicalize(Path::new(&model_dir))
+        .map_err(|error| VoiceError::config(format!("model_dir unavailable: {error}")))?;
+    let canon_wav = std::fs::canonicalize(Path::new(&path))
+        .map_err(|error| VoiceError::io(format!("recording path unavailable: {error}")))?;
+    let app_data = app.path().app_data_dir().ok().and_then(|d| std::fs::canonicalize(d).ok());
+    let model_allowed = app_data.as_ref().is_some_and(|r| canon_model.starts_with(r))
+        || app.fs_scope().is_allowed(&canon_model);
+    if !model_allowed {
+        return Err(VoiceError::config(
+            "model_dir is outside allowed app storage".into(),
+        ));
+    }
+    let wav_allowed = app_data.as_ref().is_some_and(|r| canon_wav.starts_with(r))
+        || app.fs_scope().is_allowed(&canon_wav);
+    if !wav_allowed {
+        return Err(VoiceError::io(
+            "recording path is outside allowed app storage".into(),
+        ));
+    }
+    transcribe_inner(canon_model, canon_wav, language_hint).await
+}
+
+async fn transcribe_inner(
+    model_dir: PathBuf,
+    wav_path: PathBuf,
+    language_hint: String,
+) -> Result<TranscriptionResult, VoiceError> {
+    if model_dir.as_os_str().to_string_lossy().trim().is_empty() {
+        return Err(VoiceError::config(
+            "model_dir must name the downloaded model directory".into(),
+        ));
+    }
+    if wav_path.as_os_str().to_string_lossy().trim().is_empty() {
+        return Err(VoiceError::config(
+            "path must name the recorded WAV file".into(),
+        ));
+    }
     // Parse + validate the audio off-runtime (a ~minutes-long recording
     // is still only a few MB of f32, but disk IO never belongs on the
     // async threads).
-    let wav_path = PathBuf::from(path);
     let audio = tokio::task::spawn_blocking(move || read_wav_f32_mono(&wav_path))
         .await
         .map_err(|error| VoiceError::io(format!("read task failed: {error}")))??;
@@ -380,8 +446,7 @@ pub async fn transcribe(
     }
     // Load + resolve the engine as blocking work (a cold load is seconds;
     // a cache hit is a map lookup).
-    let dir = PathBuf::from(model_dir);
-    let engine = tokio::task::spawn_blocking(move || engine_for(&dir))
+    let engine = tokio::task::spawn_blocking(move || engine_for(&model_dir))
         .await
         .map_err(|error| VoiceError::inference(format!("engine task failed: {error}")))??;
     tokio::task::spawn_blocking(move || {
@@ -521,9 +586,9 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("emailer-voice-cfg-{}", std::process::id()));
         let wav = write_wav(&dir, "a.wav", &[0.0; 16_000]);
-        let error = transcribe(
+        let error = transcribe_inner(
             "   ".into(),
-            wav.to_string_lossy().to_string(),
+            wav,
             "".into(),
         )
         .await
@@ -534,7 +599,7 @@ mod tests {
 
     #[tokio::test]
     async fn blank_audio_path_is_a_config_error() {
-        let error = transcribe("/tmp/x".into(), "  ".into(), "".into())
+        let error = transcribe_inner("/tmp/x".into(), "  ".into(), "".into())
             .await
             .unwrap_err();
         assert_eq!(error.kind, "config");
@@ -544,7 +609,7 @@ mod tests {
     async fn missing_audio_file_is_a_typed_io_error() {
         // Valid model dir arg, absent WAV: the io error must surface
         // BEFORE any model loading (validation precedes the load).
-        let error = transcribe(
+        let error = transcribe_inner(
             "/nonexistent-model-dir".into(),
             "/nonexistent/dictation.wav".into(),
             "".into(),
@@ -561,9 +626,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let wav = dir.join("garbage.wav");
         std::fs::write(&wav, b"not a wav").unwrap();
-        let error = transcribe(
+        let error = transcribe_inner(
             "/nonexistent-model-dir".into(),
-            wav.to_string_lossy().to_string(),
+            wav,
             "".into(),
         )
         .await
@@ -581,9 +646,9 @@ mod tests {
             std::env::temp_dir().join(format!("emailer-voice-absent-{}", std::process::id()));
         let wav = write_wav(&dir, "a.wav", &[0.0; 16_000]);
         let model_dir = dir.join("absent-model");
-        let error = transcribe(
-            model_dir.to_string_lossy().to_string(),
-            wav.to_string_lossy().to_string(),
+        let error = transcribe_inner(
+            model_dir,
+            wav,
             "".into(),
         )
         .await
@@ -617,16 +682,16 @@ mod tests {
             .unwrap();
 
         let result = runtime
-            .block_on(transcribe(model_dir.clone(), wav.clone(), "".into()))
+            .block_on(transcribe_inner(model_dir.clone().into(), wav.clone().into(), "".into()))
             .unwrap();
         // The fixture speaks English; auto-detect must resolve it.
         assert_eq!(result.language, "en");
         assert!(!result.text.trim().is_empty(), "expected real text");
         // A pinned hint returns the same text and the pinned code.
         let pinned = runtime
-            .block_on(transcribe(
-                model_dir,
-                wav,
+            .block_on(transcribe_inner(
+                model_dir.into(),
+                wav.into(),
                 "en".into(),
             ))
             .unwrap();

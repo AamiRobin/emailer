@@ -159,7 +159,7 @@ export function AccountSwitcher({
                 <>
                   <AccountAvatar account={activeAccount} size="sm" />
                   <span
-                    className={cn("ml-2 truncate", isCollapsed && "hidden")}
+                    className={cn("truncate", isCollapsed && "hidden")}
                   >
                     {activeAccount.displayName ?? activeAccount.email}
                   </span>

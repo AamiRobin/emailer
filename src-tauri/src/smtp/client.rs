@@ -439,6 +439,14 @@ pub async fn send_email(
 /// then strips it). Top-level headers are NOT covered by a PGP/MIME
 /// signature (RFC 3156 signs the MIME entity), so stripping cannot break
 /// a signed or encrypted message.
+fn is_bcc_header_line(content: &str) -> bool {
+    let Some((name, _)) = content.split_once(':') else {
+        return false;
+    };
+    let trimmed = name.trim_end_matches([' ', '\t']);
+    trimmed.eq_ignore_ascii_case("bcc") || trimmed.eq_ignore_ascii_case("resent-bcc")
+}
+
 fn strip_bcc_headers(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut in_headers = true;
@@ -455,10 +463,7 @@ fn strip_bcc_headers(raw: &str) -> String {
             // even a literal "Bcc:" line is body text and stays.
             in_headers = false;
             dropping_bcc = false;
-        } else if content
-            .get(..4)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bcc:"))
-        {
+        } else if is_bcc_header_line(content) {
             dropping_bcc = true;
             continue;
         } else if dropping_bcc && (content.starts_with(' ') || content.starts_with('\t')) {
@@ -928,6 +933,20 @@ mod tests {
                    \r\n\
                    Bcc: not a header\r\n";
         assert_eq!(strip_bcc_headers(raw), raw);
+    }
+
+    #[test]
+    fn strip_bcc_drops_resent_bcc_and_whitespace_before_colon() {
+        let raw = "From: a@b.c\r\n\
+                   Bcc : hidden1@x.y\r\n\
+                   Resent-Bcc: hidden2@x.y\r\n\
+                   Subject: s\r\n\
+                   \r\n\
+                   body\r\n";
+        assert_eq!(
+            strip_bcc_headers(raw),
+            "From: a@b.c\r\nSubject: s\r\n\r\nbody\r\n"
+        );
     }
 
     #[test]

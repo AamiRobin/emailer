@@ -616,3 +616,26 @@ describe("shortcuts section", () => {
     expect(screen.queryByTestId("shortcuts-group-navigation")).toBeNull()
   })
 })
+
+describe("settings search (parity round 4)", () => {
+  it("filters sections by label and keywords, and selects a result", () => {
+    render(<SettingsPage />)
+    const search = screen.getByRole("textbox", { name: "Search settings" })
+
+    fireEvent.change(search, { target: { value: "backup" } })
+    expect(
+      screen.getByRole("button", { name: "Backup & restore" })
+    ).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Accounts" })).toBeNull()
+
+    // Keywords match beyond the visible label ("pgp" → Encryption).
+    fireEvent.change(search, { target: { value: "pgp" } })
+    const encryption = screen.getByRole("button", { name: "Encryption" })
+    fireEvent.click(encryption)
+    expect(encryption.getAttribute("aria-current")).toBe("true")
+
+    fireEvent.change(search, { target: { value: "no-such-setting" } })
+    expect(screen.getByTestId("settings-search-empty")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Encryption" })).toBeNull()
+  })
+})
