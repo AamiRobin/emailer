@@ -19,27 +19,3 @@ id = "RUSTSEC-2023-0071"
 # resolved only for sqlx's mysql feature, which this app does not use
 # (tauri-plugin-sql runs sqlite only), so the code is never built or
 # linked. Revisit if a MySQL/Postgres backend is ever enabled.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0075"
-# unic-char-range 0.9.0 — unmaintained-crate advisory, no fixed
-# release; transitive via urlpattern under tauri-plugin-http /
-# tauri-utils.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0080"
-# unic-common 0.9.0 — same unmaintained unic family as above.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0081"
-# unic-char-property 0.9.0 — same unmaintained unic family as above.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0098"
-# unic-ucd-version 0.9.0 — same unmaintained unic family as above.
-[[IgnoredVulns]]
-id = "RUSTSEC-2025-0100"
-# unic-ucd-ident 0.9.0 — same unmaintained unic family as above.
-
-[[IgnoredVulns]]
-id = "GHSA-vfj7-8cjw-p6xm"
-# braces 3.0.3 — ReDoS advisory, no patched release exists (3.0.3 is the
-# latest). Dev-only transitive: micromatch under the vite/fast-glob
-# toolchain — it is never bundled into the shipped app. Revisit when
-# micromatch ships a fixed braces range.

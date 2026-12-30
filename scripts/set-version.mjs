@@ -12,6 +12,7 @@
  *   npm run version:set -- 0.2.0
  */
 
+import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 
@@ -50,5 +51,14 @@ editJson("src-tauri/tauri.conf.json", (json) => {
   json.version = version
 })
 editCargo("src-tauri/Cargo.toml")
+
+// Keep src-tauri/Cargo.lock in sync with the bumped package version so CI's
+// `cargo check --locked` passes without a manual lockfile refresh.
+execFileSync(
+  "cargo",
+  ["update", "-p", "tauri-native", "--offline", "--manifest-path", "src-tauri/Cargo.toml"],
+  { cwd: root, stdio: "inherit" }
+)
+console.log("  src-tauri/Cargo.lock → synced")
 
 console.log(`\nVersion set to ${version}. Commit this, then tag v${version}.`)

@@ -35,7 +35,7 @@ jobs:
       # src/services/db/__tests__/test-executor.ts) — keep Node ≥ 24 so the
       # builtin is stable and vite can resolve it.
       - name: Install Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
@@ -87,7 +87,7 @@ jobs:
       - name: Scan lockfiles
         # The runnable action lives at the repo subpath — the repository
         # root action.yml is a metadata-only stub in v2.
-        uses: google/osv-scanner-action/osv-scanner-action@b1d267aea5211fa648d9d442fa64b90dbdcbdd36 # v2.7.0
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
         with:
           scan-args: |-
             -r
