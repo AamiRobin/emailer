@@ -83,6 +83,15 @@ jobs:
       - name: Install frontend dependencies
         run: bun install
 
+      # whisper-rs-sys builds whisper.cpp via CMake, which defaults to /MD
+      # (MD_DynamicRelease) on MSVC, whereas Tauri + esaxx-rs link against the
+      # static CRT (/MT, MT_StaticRelease). whisper-rs-sys forwards CMAKE_* env
+      # vars directly to CMake, so setting this prevents LNK2038/LNK1319.
+      - name: Configure Windows static CRT for CMake
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: echo "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" >> $env:GITHUB_ENV
+
       - name: Build and publish
         id: tauri
         uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # action-v1.0.1
