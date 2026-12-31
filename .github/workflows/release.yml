@@ -8,6 +8,12 @@ on:
     tags:
       - "v*"
 
+# Never cancel an in-flight release; this only serializes overlapping runs
+# for the same tag (e.g. a manual dispatch while a tag run is underway).
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   publish-tauri:
     permissions:
@@ -23,20 +29,17 @@ jobs:
             assetPattern: "[name]-[version]-[platform]-[arch][setup][ext]"
             uploadPlainBinary: false
             portableUpload: true
-          - name: "macOS Apple Silicon"
+          # One universal .app (arm64 + x86_64): macOS runners are scarce and
+          # a second queued macOS job can sit 15+ min (or get cancelled) before
+          # it ever starts. tauri-action maps the universal updater artifact
+          # to both darwin-aarch64 and darwin-x86_64 in latest.json.
+          - name: "macOS Universal"
             platform: "macos-latest"
             # `app` must stay in the list: the .app.tar.gz updater artifact
             # is only produced when the app bundle target is built (a dmg-
             # only run skips it and the manifest loses the darwin entries).
-            args: "--target aarch64-apple-darwin --bundles app,dmg"
-            rustTargets: "aarch64-apple-darwin"
-            assetPattern: "[name]-[version]-[platform]-[arch][setup][ext]"
-            uploadPlainBinary: false
-            portableUpload: false
-          - name: "macOS Intel"
-            platform: "macos-latest"
-            args: "--target x86_64-apple-darwin --bundles app,dmg"
-            rustTargets: "x86_64-apple-darwin"
+            args: "--target universal-apple-darwin --bundles app,dmg"
+            rustTargets: "aarch64-apple-darwin,x86_64-apple-darwin"
             assetPattern: "[name]-[version]-[platform]-[arch][setup][ext]"
             uploadPlainBinary: false
             portableUpload: false
@@ -74,23 +77,39 @@ jobs:
           # Match ci.yml — must read the bun.lock format the local bun wrote.
           bun-version: 1.4.2
 
-      - name: Install Linux system dependencies
+      # Same packages + version label as ci.yml so this restores the cache
+      # saved by main-branch CI instead of downloading ~100 MB of .debs.
+      - name: Cache and install Linux system dependencies
         if: matrix.platform == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+        uses: awalsh128/cache-apt-pkgs-action@e2386ded6683564b40299d8b8e2ecd74275cd899 # v2.1.0
+        with:
+          packages: libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+          version: "1.0"
 
       - name: Install frontend dependencies
-        run: bun install
+        run: bun install --frozen-lockfile
 
       # whisper-rs-sys builds whisper.cpp via CMake, which defaults to /MD
       # (MD_DynamicRelease) on MSVC, whereas Tauri + esaxx-rs link against the
-      # static CRT (/MT, MT_StaticRelease). whisper-rs-sys forwards CMAKE_* env
-      # vars directly to CMake, so setting this prevents LNK2038/LNK1319.
+      # static CRT (/MT, MT_StaticRelease). whisper.cpp's CMakeLists declares
+      # cmake_minimum_required(VERSION 3.5), so CMP0091 is OLD and
+      # CMAKE_MSVC_RUNTIME_LIBRARY alone is ignored — CMP0091 must be forced
+      # NEW as well. whisper-rs-sys forwards every CMAKE_* env var as a
+      # -D define, so setting both here prevents LNK2038/LNK1319.
       - name: Configure Windows static CRT for CMake
         if: matrix.platform == 'windows-latest'
         shell: pwsh
-        run: echo "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" >> $env:GITHUB_ENV
+        run: |
+          echo "CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded" >> $env:GITHUB_ENV
+          echo "CMAKE_POLICY_DEFAULT_CMP0091=NEW" >> $env:GITHUB_ENV
+
+      # whisper.cpp's ggml uses std::filesystem, which requires macOS 10.15;
+      # the x86_64 target defaults below that and fails to compile. Mirrors
+      # bundle.macOS.minimumSystemVersion in tauri.conf.json.
+      - name: Configure macOS deployment target
+        if: startsWith(matrix.platform, 'macos-')
+        shell: bash
+        run: echo "MACOSX_DEPLOYMENT_TARGET=10.15" >> "$GITHUB_ENV"
 
       - name: Build and publish
         id: tauri
