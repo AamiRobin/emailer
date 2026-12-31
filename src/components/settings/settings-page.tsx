@@ -482,7 +482,8 @@ export function SettingsPage() {
                         className={cn(
                           buttonVariants({ variant: "ghost", size: "sm" }),
                           "w-full justify-start",
-                          section === id && "bg-muted text-foreground"
+                          section === id &&
+                            "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent dark:hover:text-sidebar-accent-foreground"
                         )}
                         onClick={() => setSection(id)}
                       >

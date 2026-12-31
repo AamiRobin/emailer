@@ -85,6 +85,16 @@ function isFolderActive(view: ViewSelection, folder: FolderSelection): boolean {
   return true
 }
 
+/**
+ * Selected sidebar row. The rail sits on --background, so the old bg-muted
+ * fill was nearly invisible in light mode and looked identical to the ghost
+ * buttons' hover state. The sidebar accent pair gives the selected entry a
+ * persistent tinted surface + accent text; the hover overrides keep an active
+ * row from reverting to the muted hover fill while the pointer is over it.
+ */
+const activeNavItemClass =
+  "bg-sidebar-accent text-sidebar-accent-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground dark:hover:bg-sidebar-accent dark:hover:text-sidebar-accent-foreground"
+
 function isLabelActive(view: ViewSelection, labelId: string): boolean {
   if (view.kind === "label") return view.labelId === labelId
   return (
@@ -357,7 +367,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        unifiedActive && "bg-muted text-foreground"
+                        unifiedActive && activeNavItemClass
                       )}
                       onClick={enterUnifiedInbox}
                     >
@@ -374,7 +384,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  unifiedActive && "bg-muted text-foreground"
+                  unifiedActive && activeNavItemClass
                 )}
                 onClick={enterUnifiedInbox}
               >
@@ -398,7 +408,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        priorityActive && "bg-muted text-foreground"
+                        priorityActive && activeNavItemClass
                       )}
                       onClick={enterPriorityInbox}
                     >
@@ -415,7 +425,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  priorityActive && "bg-muted text-foreground"
+                  priorityActive && activeNavItemClass
                 )}
                 onClick={enterPriorityInbox}
               >
@@ -440,7 +450,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        nudgesActive && "bg-muted text-foreground"
+                        nudgesActive && activeNavItemClass
                       )}
                       onClick={enterNudges}
                     >
@@ -464,7 +474,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  nudgesActive && "bg-muted text-foreground"
+                  nudgesActive && activeNavItemClass
                 )}
                 onClick={enterNudges}
               >
@@ -502,7 +512,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
                         isFolderActive(view, item.folder) &&
-                          "bg-muted text-foreground"
+                          activeNavItemClass
                       )}
                       onClick={() => selectFolder(item.folder)}
                     >
@@ -530,7 +540,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
                   isFolderActive(view, item.folder) &&
-                    "bg-muted text-foreground"
+                    activeNavItemClass
                 )}
                 onClick={() => selectFolder(item.folder)}
               >
@@ -570,7 +580,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        contactsActive && "bg-muted text-foreground"
+                        contactsActive && activeNavItemClass
                       )}
                       onClick={enterContacts}
                     >
@@ -587,7 +597,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  contactsActive && "bg-muted text-foreground"
+                  contactsActive && activeNavItemClass
                 )}
                 onClick={enterContacts}
               >
@@ -613,7 +623,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        attachmentsActive && "bg-muted text-foreground"
+                        attachmentsActive && activeNavItemClass
                       )}
                       onClick={enterAttachments}
                     >
@@ -630,7 +640,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  attachmentsActive && "bg-muted text-foreground"
+                  attachmentsActive && activeNavItemClass
                 )}
                 onClick={enterAttachments}
               >
@@ -656,7 +666,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       className={cn(
                         buttonVariants({ variant: "ghost", size: "icon-lg" }),
                         "mx-auto",
-                        calendarActive && "bg-muted text-foreground"
+                        calendarActive && activeNavItemClass
                       )}
                       onClick={enterCalendar}
                     >
@@ -673,7 +683,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                 className={cn(
                   buttonVariants({ variant: "ghost", size: "sm" }),
                   "w-full justify-start",
-                  calendarActive && "bg-muted text-foreground"
+                  calendarActive && activeNavItemClass
                 )}
                 onClick={enterCalendar}
               >
@@ -754,7 +764,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                       buttonVariants({ variant: "ghost", size: "sm" }),
                       "min-w-0 flex-1 justify-start",
                       isLabelActive(view, label.id) &&
-                        "bg-muted text-foreground"
+                        activeNavItemClass
                     )}
                     onClick={() => selectLabel(label)}
                   >
@@ -828,7 +838,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
                   className={cn(
                     buttonVariants({ variant: "ghost", size: "icon-lg" }),
                     "mx-auto",
-                    view.kind === "settings" && "bg-muted text-foreground"
+                    view.kind === "settings" && activeNavItemClass
                   )}
                   onClick={() => setView({ kind: "settings" })}
                 >
@@ -845,7 +855,7 @@ export function Sidebar({ isCollapsed }: SidebarProps) {
             className={cn(
               buttonVariants({ variant: "ghost", size: "sm" }),
               "h-8 shrink-0 justify-start",
-              view.kind === "settings" && "bg-muted text-foreground"
+              view.kind === "settings" && activeNavItemClass
             )}
             onClick={() => setView({ kind: "settings" })}
           >
