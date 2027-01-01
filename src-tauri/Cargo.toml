@@ -73,7 +73,7 @@ tokio-native-tls = "0.3"
 futures = "0.3"
 mail-parser = "0.11"
 # Attachment content crosses the Tauri JSON bridge base64-encoded (D15)
-base64 = "0.22"
+base64 = "0.23"
 # Gravatar avatar lookups (task 2.5, design D12): SHA-256 of the trimmed,
 # lowercased address is the cache-file name and the gravatar.com URL key.
 # Already in the dependency tree transitively; only newly declared here.
