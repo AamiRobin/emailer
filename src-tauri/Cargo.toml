@@ -103,7 +103,7 @@ candle-core = { version = "0.9", optional = true }
 # already pulls the same 0.9 version into the tree.
 candle-nn = { version = "0.9", optional = true }
 candle-transformers = { version = "0.9", optional = true }
-tokenizers = { version = "0.21", optional = true }
+tokenizers = { version = "1.0", optional = true }
 hf-hub = { version = "0.4", optional = true, features = ["tokio"] }
 # whisper.cpp bindings for local dictation (design D3); builds whisper.cpp
 # from source via the cc/cmake toolchain.
